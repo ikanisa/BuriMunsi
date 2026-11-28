@@ -1,10 +1,13 @@
 # Isolated BuriMunsi PostgreSQL checks
 
-The shared Edge suite skips eight tests when no PostgreSQL fixture is present.
-`qualify.mjs` runs them in five fresh PostgreSQL 17 clusters using synthetic
-records. The test workers connect directly to the private Unix socket after
-checking the cluster's data directory, socket, server version and listener
-settings.
+The shared Edge suite skips nine BuriMunsi SQL tests when no PostgreSQL fixture
+is present. The source/Edge workflow runs `qualify.mjs` in the owned PostgreSQL
+step to execute all nine, without skips, in six fresh synthetic PostgreSQL 17
+clusters. The separate Iceberg retention test requires its own pinned,
+networkless Docker fixture; it is not part of this launcher.
+
+The test workers connect directly to the private Unix socket after checking
+the cluster's data directory, socket, server version and listener settings.
 Every cluster is stopped and its stop is checked before its temporary directory
 is removed. An unconfirmed stop preserves the directory for investigation.
 TERM and INT cancel the owned test process group and trigger that cleanup;

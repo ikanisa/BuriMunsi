@@ -94,7 +94,7 @@ jobs:
       - name: Qualify gateway, scheduler and recovery inventory with synthetic fixtures
         id: operations
         run: make test-backend-operations
-      - name: Qualify receipt and custody flows on owned PostgreSQL
+      - name: Qualify receipt, custody and retained BuriMunsi SQL on owned PostgreSQL
         id: owned_pg
         run: |
           set -euo pipefail
@@ -116,6 +116,8 @@ jobs:
             scripts/supabase/cloud-release/fixtures/burimunsi-census-jsonb-driver.mjs \
             scripts/supabase/cloud-release/fixtures/burimunsi-page-storage-driver.mjs
           fixture make test-backend-owned-pg
+          fixture env COLLECT_BURI_TEST_PG_QUALIFY=true COLLECT_BURI_TEST_PG_BIN_DIR="$pg_bin" \
+            COLLECT_BURI_TEST_TMP_ROOT="$fixture_home" node scripts/supabase/testing/buri-isolated-pg/qualify.mjs
           fixture make supabase-forward-release-postgres-test
       - name: Stop the isolated Edge PostgreSQL fixture
         if: ${{ always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped' }}
@@ -132,7 +134,7 @@ jobs:
             "Source and design authority" "$CI_SOURCE" \
             "Frozen Edge checks and original tests" "$CI_EDGE" \
             "Gateway, scheduler and recovery inventory" "$CI_OPERATIONS" \
-            "Owned PostgreSQL receipt and custody" "$CI_OWNED_PG"
+            "Owned PostgreSQL receipt, custody and BuriMunsi SQL" "$CI_OWNED_PG"
 
   secret-history:
     runs-on: ubuntu-24.04
