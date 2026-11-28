@@ -11,6 +11,11 @@ CREATE FUNCTION private._collect_fence_statement() RETURNS trigger LANGUAGE plpg
 CREATE TABLE private.burimunsi_command_receipts(collection_id text NOT NULL,actor_id uuid NOT NULL,request_id uuid NOT NULL,
  session_id uuid NOT NULL,operation text NOT NULL,fingerprint text NOT NULL,response jsonb NOT NULL,created_at bigint NOT NULL,
  PRIMARY KEY(collection_id,actor_id,request_id));
+-- Mirror only the source-deduplication index from migration 20261113130100.
+-- The request-id primary key alone permits two concurrent reservations.
+CREATE UNIQUE INDEX burimunsi_smart_import_fingerprint
+ ON private.burimunsi_command_receipts(collection_id,actor_id,fingerprint)
+ WHERE operation='burimunsi.smart_import.v1';
 ALTER TABLE private.burimunsi_command_receipts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.burimunsi_command_receipts FORCE ROW LEVEL SECURITY;
 CREATE POLICY burimunsi_scoped_runtime ON private.burimunsi_command_receipts TO collect_runtime
