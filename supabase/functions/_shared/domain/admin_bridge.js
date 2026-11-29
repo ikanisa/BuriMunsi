@@ -1,3 +1,4 @@
+import {receiptPreference} from './burimunsi/receipt-preference.mjs';
 import {activePhoneOperator} from './admin_email_policy.js';
 import {adminSmsMetadataRead} from './admin_sms_receipts.js';
 import {adminMomoRoute} from './admin_momo.js';
@@ -72,6 +73,7 @@ async function bridgeRoute(request,env){
 export async function handleAdmin(request,env,ctx){
  const path=new URL(request.url).pathname;if(path!=='/api/admin'&&!path.startsWith('/api/admin/'))return null;
  try{
+  const preference=await receiptPreference(request,env);if(preference)return preference;
   const account=await handleAdminAccounts(request,env,ctx);if(account)return account;
   const standalone=env.BURIMUNSI_PRODUCT_MODE===BURIMUNSI_PRODUCT_MODE;
   if(standalone&&retiredStandalonePayments.test(path))

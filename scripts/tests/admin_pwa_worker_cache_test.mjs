@@ -214,6 +214,9 @@ const servicePaths = [
   '/v1/security/challenge?context=synthetic-memory-only',
   '/functions/v1/collect-api/v1/security/challenge',
   '/privacy/email/verify',
+  '/privacy/r',
+  '/privacy/r/client.js',
+  '/api/admin/receipt-preference',
   '/account-deletion/status',
   '/admin/auth/local-challenge?pairing=synthetic-memory-only&nonce=synthetic-memory-only',
 ];
