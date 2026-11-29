@@ -288,5 +288,15 @@
       "index.js": "0240b704f270e5ae44a19c89bcf4f05accb53e72691a55608d6054a51f48486f"
     },
     "change": "Serve the public BuriMunsi privacy notice and its account deletion support page at the Admin origin."
+  },
+  "burimunsi_member_receipt_preference": {
+    "source_sha256s": {
+      "index.js": "d78c4a722e9dd79f98f93e05121d297783d045a111207ecd8e86c98442d2ee0e",
+      "receipt-preference-client.mjs": "b0c82de95ba9e338deb5365e3d75ea5f587dd823e12092b793f7a0857541b576",
+      "receipt-preference-copy.mjs": "d18089db02b10bd2d0b7738b9940003e26dfa83c63e34ec68954b39d1f17b8cc",
+      "receipt-preference-page.mjs": "ad6e4085d7950bcfbe4369594dea00c62ce9efb40a6bded3f160d235327b22b4"
+    },
+    "change": "Serve the standalone member’s private receipt preference and confirm or withdraw balance texts from their verified phone.",
+    "deployed": false
   }
 }
