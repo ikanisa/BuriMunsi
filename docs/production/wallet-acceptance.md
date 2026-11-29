@@ -15,7 +15,7 @@ psql -Xq -v ON_ERROR_STOP=1 \
 
 ## Normalize the independent statement
 
-Preserve the provider original. Write a UTF-8 CSV with this header. Use the original provider reference exactly, including leading zeroes. The group, receiving account and provider identify the verified wallet.
+Preserve the provider original. Write a UTF-8 CSV with this header. If the normalized file is byte-identical to the supplied original, the comparator keeps the calculated results but flags source provenance for review. The custodian verifies the original directly against the issuer or its download evidence and records the decision separately. Do not alter either file just to clear this flag. Use the original provider reference exactly, including leading zeroes. The group, receiving account and provider identify the verified wallet.
 
 ```csv
 collection_id,receiving_account_id,provider,currency,occurred_at,provider_reference,direction,amount_rwf,kind,fee_rwf,original_reference

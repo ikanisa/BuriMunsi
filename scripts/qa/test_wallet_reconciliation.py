@@ -135,6 +135,23 @@ class WalletTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.check(statement_row_count=value)
 
+    def test_identical_original_and_normalized_statement_requires_review(self):
+        self.export([self.p()], [self.w()])
+        for original in (self.wallet, self.original):
+            with self.subTest(same_path=original == self.wallet):
+                original.write_bytes(self.wallet.read_bytes())
+                result = reconcile(self.payments, self.wallet, original,
+                                   ('group', 'wallet', 'provider'), instant('2026-11-27T00:00Z'),
+                                   instant('2026-11-28T00:00Z'), 0, 200, statement_row_count=1)
+                self.assertEqual(result['result'], 'exceptions')
+                self.assertEqual(result['matched_payments'], 1)
+                self.assertTrue(result['statement_row_control']['verified'])
+                self.assertEqual(result['wallet_rwf']['difference'], 0)
+                self.assertEqual(result['exceptions'], [{
+                    'reason': 'original_matches_normalized_statement_requires_review',
+                    'wallet_lines': [], 'canonical_lines': [],
+                }])
+
     def test_private_report_cannot_overwrite_or_use_canonical_as_original(self):
         self.export([self.p()], [self.w()])
         output = self.root / 'report.json'

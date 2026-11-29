@@ -94,6 +94,11 @@ def reconcile(canonical, wallet, original, scope, start, end, opening, closing, 
         issues.append({'reason': reason, 'wallet_lines': [r['line'] for r in source],
                        'canonical_lines': [r['line'] for r in payments]})
 
+    if digests['wallet_csv'] == digests['wallet_original']:
+        # Identical inputs can be a genuine already-normalized provider export,
+        # but the bytes alone cannot distinguish that from a working copy.
+        flag('original_matches_normalized_statement_requires_review')
+
     wallet_refs, payment_refs = defaultdict(list), defaultdict(list)
     allocations = Counter()
     totals = Counter()
