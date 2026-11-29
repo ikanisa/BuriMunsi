@@ -58,11 +58,23 @@ payments in `burimunsi.payments`. The Payments area shows both directions in
 one list. Each payment starts **Unallocated** and becomes **Allocated** when
 assigned to a member of the same group. Allocation uses the current payment
 version and an idempotency key. A duplicate SMS or allocation retry preserves
-the original payment. The first allocation of an incoming payment creates one
-payer SMS request. The SMS goes to the full payer number evidenced by the
-original receipt. A missing number or an opt-out is recorded in M-Money SMS.
-The gateway reports delivery after the carrier acknowledges every message part.
-Outgoing payments and earlier allocations produce no confirmation.
+the original payment.
+
+On the first allocation of a verified incoming payment, OpenSMS acknowledges
+the amount to the payer number on the original receipt. A member who has opted
+in also receives their recorded balance in that group, measured immediately
+after allocation. It is the total of their allocated incoming payments less
+their allocated outgoing payments. A member paying for themselves receives one
+text. When someone else pays, their acknowledgment contains only the amount and
+reference. The member's balance goes to their own verified number.
+
+For a roster member whose ownership of the number was verified during
+enrollment, the first eligible self-payment receipt includes a private link.
+The member can turn on balance texts there without an account and can turn them
+off from the confirmation page or a later receipt. Existing verified app
+members use their group receipt preference. Consent changes are checked again
+before sending. The gateway reports delivery once the carrier acknowledges
+every message part. The integration sends receipts for new incoming allocations.
 
 Release verification checks the profile-based SMS consent and access model,
 raw SMS retention, parsing, the single Payments list and member allocation.

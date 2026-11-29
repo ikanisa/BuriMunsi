@@ -19,7 +19,7 @@
     "supabase/functions/_shared/domain/burimunsi/wire/burimunsi.generated.mjs": "36bb8da6ab6646a1687f8dcdc30a61265f881544fc6c0c833e722ea9d1d17dc1",
     "supabase/functions/_shared/domain/burimunsi/phone-pin-request.js": "a11c04c0762a35b86892e38fed90b58bd0dd07ceada01cf2a1b8794e27b34fb8",
     "supabase/functions/_shared/domain/burimunsi/postgres-authority.js": "17656b8351a2d5f1a177d7042153892eb2679bf305fa6ee854ddd51632191ed4",
-    "supabase/functions/_shared/domain/burimunsi/payment-sms-delivery.mjs": "141db7a124281d7680584507def7dbdb7216af02a38c61f7d3603ceeeaf49dbd",
+    "supabase/functions/_shared/domain/burimunsi/payment-sms-delivery.mjs": "e90a5a9d0c14248ed08b66a2639c4849c31628aba3ace30a3d1559733955e4c3",
     "supabase/functions/_shared/admin-security.js": "2f82b0d16d9136a3e5d018bc1f3a2446009692c32979c4e7508d093aa19d2a57",
     "supabase/functions/_shared/scheduled-native-auto.js": "9e6c77a63de26a3d23414e15324fed546fcc834d9f9f30e33cee6b1351d4a922",
     "supabase/functions/collect-jobs/index.ts": "2cd26c52a0cb5ecac601880a3981c4020d3a0193f4742703fef9a8157b82a75d",
@@ -28,9 +28,14 @@
     "supabase/functions/_shared/edge-http-transport.js": "a1a139845ab438a52e8962ad6b98d9258d2e8aaf39903ad3c2f8d48ae7d35aab",
     "supabase/functions/_shared/edge-jobs-handler.js": "c3f141631bbbc0937853807789a7c48a9c41988f915ef3b54cf34272db56a373",
     "supabase/functions/_shared/edge-job-cycle.js": "1c202ad0e41b555281d9de2fdbed4355a9bd90b6fcd9f6510aa1212852384224",
-    "supabase/functions/_shared/burimunsi-standalone.js": "cfc6f46a4aaf24e2ac2a34f6bbae529c02effaa66ae97f8e2547167cfab52696",
+    "supabase/functions/_shared/burimunsi-standalone.js": "13be5d32e5c8e433283d147cccf85f1b295a049901338f31d4e60e0f4feae958",
     "supabase/functions/_shared/deployment-database.js": "229d924c0f009e2a0eecfbb84deaba4a2ca8871713e242a5d2837da5b5e96840",
-    "supabase/functions/_shared/scheduled-native-sms-ledger.js": "ed1ab702b9dd8682d1cb05a558baa52067b7bc0c57da01881e5f142d92806aec"
+    "supabase/functions/_shared/scheduled-native-sms-ledger.js": "ed1ab702b9dd8682d1cb05a558baa52067b7bc0c57da01881e5f142d92806aec",
+    "supabase/functions/_shared/burimunsi-privacy-support.js": "0d0042c76a4de804ad41bea7f9b106b26492683ddb4a1dac70f39cb0ed450ffe",
+    "supabase/functions/_shared/domain/admin_bridge.js": "342a80e110f30e086933f713a5838d4d2b41e75dfa08bfea33848bfd0da69140",
+    "supabase/functions/_shared/domain/burimunsi/payment-sms-template.mjs": "c775e439b10cf213bf46566428c5c0fa540a54866f5ca62aa75d09b1811a0cc0",
+    "supabase/functions/_shared/domain/burimunsi/postgres-payments.js": "86092566314624a8e4cc838b1795a3b78fb34a187693ce1e36ef92574826edb5",
+    "supabase/functions/_shared/domain/burimunsi/receipt-preference.mjs": "4bed51d623e2e4b04f6f269b960bf6eb9ec9f4cfd9a2113f6510a629793ca372"
   },
   "fixture_inputs": {
     "README.md": "c0015c3085046896358bd7f0b619ff402ff1a3aa1c485112ee8a5c593795c9f9",

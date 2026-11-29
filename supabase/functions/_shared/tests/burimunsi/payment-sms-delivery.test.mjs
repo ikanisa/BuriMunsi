@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { openApplicationWork } from '../../application-fence.js';
 import { createOpenSmsReceiptTransport } from '../../opensms-receipts.js';
 import { drainBuriMunsiPaymentSms, scheduledPaymentSmsResult } from '../../domain/burimunsi/payment-sms-delivery.mjs';
-import { renderPaymentSms } from '../../domain/burimunsi/payment-sms-template.mjs';
+import { renderAllocationSms, renderPaymentSms } from '../../domain/burimunsi/payment-sms-template.mjs';
 
 const sha = x => createHash('sha256').update(x).digest('hex');
 const group = '11111111-1111-4111-8111-111111111111';
@@ -74,6 +74,14 @@ async function run({ job = row, prepare = 'prepared', lost = false, config = {},
     await work.finish();
   }
 }
+
+test('standalone receipt renders signed statement decimals exactly at the Kigali allocation time', () => {
+  const row = {amount_rwf: 1000, member_balance_rwf: '-900719925474099312345', recorded_at: point, reference};
+  assert.match(renderAllocationSms(row), /2026-11-19 00:05 CAT: -900,719,925,474,099,312,345 RWF/);
+  assert.throws(() => renderAllocationSms({...row, member_balance_rwf: 1000}));
+  assert.throws(() => renderAllocationSms({...row, member_balance_rwf: '0001'}));
+  assert.equal(renderAllocationSms({amount_rwf: 1000}), 'BuriMunsi: Twakiriye ubwishyu bwa 1,000 RWF.');
+});
 
 test('renders the retained Kinyarwanda v2 wording and Kigali midnight with the original member balance', () => {
   assert.equal(renderPaymentSms({ amount: 1250, memberBalance: 28750, recordedAt: point, reference }), text);

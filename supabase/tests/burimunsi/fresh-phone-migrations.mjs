@@ -38,6 +38,7 @@ const latest = [
   '20261126152453_burimunsi_home_savings.sql',
   '20261126170200_burimunsi_admin_home_sms_balance.sql',
   '20261127222536_burimunsi_payment_evidence_and_listing.sql',
+  '20261129170000_burimunsi_member_allocation_receipts.sql',
 ];
 
 export async function verifyFreshPhoneReads({owner,admin,database,fixtureRoot}) {
@@ -65,6 +66,9 @@ export async function verifyFreshPhoneReads({owner,admin,database,fixtureRoot}) 
   await owner.query(maintenance.slice(start,end).replaceAll('__OPERATOR_ROLE__','postgres').replaceAll('__DATABASE__',database));
   await owner.query(await file('supabase/jobs/test-fixture.sql'));
   await owner.query('ALTER TABLE cron.job_run_details ADD COLUMN status text,ADD COLUMN start_time timestamptz');
+  // Managed Supabase installs pgcrypto in extensions. Use the real PG17
+  // extension for the same keyed receipt tokens in the isolated restore.
+  await owner.query('CREATE SCHEMA IF NOT EXISTS extensions; CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions');
   const [local] = (await owner.query(`SELECT
     encode(sha256(convert_to(pg_get_functiondef('collect_ops.cleanup_google_expired()'::regprocedure),'UTF8')),'hex') AS cleanup,
     (SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') FROM pg_proc

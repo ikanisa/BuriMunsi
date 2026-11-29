@@ -1,3 +1,4 @@
+import {receiptPreferencePage} from './receipt-preference-page.mjs';
 import {isLocalChallengePath} from './local-challenge-route.mjs';
 import {createCollectTransport} from './supabase-transport.js';
 import {verifyDeploymentProfile} from '../../../supabase/functions/_shared/deployment-profile.js';
@@ -75,6 +76,8 @@ export function createAdminWorker({fetchImpl = (request, init) => globalThis.fet
       } catch {
         return failure(503, 'backend_configuration_invalid', 'The workspace backend is unavailable.');
       }
+      const receiptPage = receiptPreferencePage(request);
+      if (receiptPage) return receiptPage;
       const privacy = standalonePrivacySupport(request);
       if (privacy) return privacy;
       if (hasRoot(url.pathname, '/.well-known') || isLocalChallengePath(url.pathname)) {
