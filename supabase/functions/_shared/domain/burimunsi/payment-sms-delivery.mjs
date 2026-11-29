@@ -23,6 +23,7 @@ const allocationCommands = {
   claim: 'SELECT private.burimunsi_claim_allocation_sms($1::text,$2::timestamptz,$3::text,$4::uuid,false) AS result',
   resume: 'SELECT private.burimunsi_claim_allocation_sms($1::text,$2::timestamptz,$3::text,$4::uuid,true) AS result',
   prepare: 'SELECT private.burimunsi_prepare_allocation_sms($1::text,$2::uuid,$3::uuid,$4::text) AS result',
+  prepareMember: 'SELECT private.burimunsi_prepare_member_allocation_sms($1::text,$2::uuid,$3::uuid,$4::text) AS result',
   finish: 'SELECT private.burimunsi_finish_allocation_sms($1::text,$2::uuid,$3::uuid,$4::text,$5::text,$6::text) AS result',
 };
 
@@ -83,7 +84,8 @@ async function runClaim(job, runtime, command, work, transport) {
   if (job.phase === 'send') {
     // A durable, one-use transition rechecks contact, payment and preferences.
     // No external request follows a refusal or an uncertain database result.
-    const prepared = await command(commands.prepare, [...identity, bodyHash]);
+    const prepare = runtime.allocation && (job.member_balance_rwf != null || job.preference_link != null) ? commands.prepareMember : commands.prepare;
+    const prepared = await command(prepare, [...identity, bodyHash]);
     check(['prepared', 'suppressed', 'held'].includes(prepared));
     if (prepared !== 'prepared') return { outcome: prepared };
   }

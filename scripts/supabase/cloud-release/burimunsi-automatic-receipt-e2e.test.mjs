@@ -15,11 +15,12 @@ import {installNativeChain,installHandsetInventory,nativeRuntime,nativeActor,uui
 import {PostgresCanonicalStore} from '../../../supabase/functions/_shared/domain/burimunsi/postgres-canonical-store.js';
 import {PaymentAllocationService} from '../../../supabase/functions/_shared/domain/burimunsi/payment-allocation.js';
 import {paymentListingRevision} from '../../../supabase/functions/_shared/domain/burimunsi/postgres-payment-listing.js';
-import {assignPayment,readPaymentsHome} from '../../../supabase/functions/_shared/domain/burimunsi/postgres-payments.js';
+import {assignPayment,readMemberPaymentStatement,readPaymentsHome} from '../../../supabase/functions/_shared/domain/burimunsi/postgres-payments.js';
 import {readPaymentAnalysis} from '../../../supabase/functions/_shared/domain/burimunsi/postgres-payment-analysis.js';
 import {lockCollectMutation} from '../../../supabase/functions/_shared/postgres-mutation-lock.js';
 import {body as stripFraming} from './migrations.mjs';
 import {adminBuriMunsiPayments} from '../../../supabase/functions/_shared/domain/admin_burimunsi_payments.js';
+import {receiptPreference} from '../../../supabase/functions/_shared/domain/burimunsi/receipt-preference.mjs';
 import {adminAccountSession} from '../../../supabase/functions/_shared/domain/admin_session.js';
 import {readPaymentSmsEvidence} from '../../../supabase/functions/_shared/domain/admin_burimunsi_observations.js';
 import {compileSql} from '../../../supabase/functions/_shared/postgres-compatibility-sql.js';
@@ -1240,6 +1241,250 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
    assert.deepEqual(state,{commands:1,notices:1,version:2,legacy_credits:0});
    assert.equal(posts,2); // First write and deliberate conflicting request; GETs never retry.
   } finally {commitPermission.release();if(sent)await sent.catch(()=>{});await peer.end();}
+ });
+ await t.test('OpenSMS sends one as-of member statement per allocated receipt to the currently verified subscriber',async()=>{
+  await f.client.query(`ALTER TABLE app.users ADD COLUMN IF NOT EXISTS phone text;
+    CREATE SCHEMA IF NOT EXISTS extensions;
+    CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+    CREATE TABLE IF NOT EXISTS private.burimunsi_audit(id uuid PRIMARY KEY,collection_id text,actor_id uuid,action text,entity_id text,request_id uuid,at_ms bigint);
+    ALTER TABLE app.memberships ADD COLUMN IF NOT EXISTS id text DEFAULT gen_random_uuid()::text;
+    CREATE TABLE private.fixture_receipt_bindings(user_id text,challenge text,phone text);
+    CREATE OR REPLACE FUNCTION private.managed_phone_binding(text,text,text) RETURNS boolean LANGUAGE sql AS $$
+      SELECT EXISTS(SELECT FROM private.fixture_receipt_bindings b WHERE (b.user_id,b.challenge,b.phone)=($1,$2,$3)) $$;`);
+  const notices=async id=>(await f.client.query(`SELECT attempt_id,recipient_kind,balance_member_id,
+    member_balance_rwf::text AS balance,allocated_at,status,reason FROM private.burimunsi_allocation_receipts
+    WHERE payment_id=$1 ORDER BY recipient_kind`,[id])).rows;
+  const legacyCount=await count();
+  const migration=await load('20261129170000_burimunsi_member_allocation_receipts.sql');
+  await f.client.query(migration);
+  assert.equal(await count(),legacyCount);
+  const legacy=(await notices(source.sourceId))[0];
+  assert.equal(legacy.status,'delivered');assert.equal(legacy.balance,null);
+  // Close out unrelated synthetic work before exercising the two recipients.
+  await f.client.query(`UPDATE private.burimunsi_allocation_receipts d SET next_check_at='infinity',
+    gateway_hint=coalesce((SELECT state FROM collect_sms.messages m
+      WHERE m.message_id=d.application_id||':allocation:'||d.attempt_id),gateway_hint)`);
+  const beneficiary=uuid(88901),beneficiaryPhone='+250780000077';
+  const enable=async(id,number)=>{
+   await f.client.query("UPDATE app.users SET member_type='app',phone=$2 WHERE id=$1",[id,number]);
+   await f.client.query("INSERT INTO private.fixture_receipt_bindings VALUES($1,'phone-challenge',$2)",[id,number]);
+   await f.client.query(`INSERT INTO app.assisted_sms_authorizations
+     (collection_id,recipient_user_id,destination_sha256,consent_revision,enabled,phone_verification_challenge_id)
+     VALUES($1,$2,$3,1,1,'phone-challenge')`,[group,id,sha(number)]);
+  };
+  await f.client.query("INSERT INTO app.users(id,access_status,member_type,momo_number) VALUES($1,'active','app',$2)",[beneficiary,beneficiaryPhone]);
+  await f.client.query('INSERT INTO app.memberships(collection_id,user_id,active) VALUES($1,$2,1)',[group,beneficiary]);
+  await enable(beneficiary,beneficiaryPhone);
+  const makePayment=async(reference,number)=>{
+   const input={...fullWire(),requestId:randomUUID(),sourceKey:sha('member-notice:'+reference)};
+   input.rawBody=input.rawBody.replace('987654322',reference).replace(phone,number);
+   const seen=await flow.route('',input);
+   flow.provider({...providerOutput(input.rawBody),schema_version:NATIVE_AUTO_SCHEMA_VERSION,wallet_effect:'credit'});
+   assert.deepEqual(await flow.parser.process(seen.sourceId),{state:'completed',relation:'accepted'});
+   return seen.sourceId;
+  };
+  const assign=(id,target=beneficiary,run=owner)=>run(sql=>assignPayment(sql,{groupId:group,paymentId:id,memberId:target,expectedVersion:1}));
+  const makeWorker=async(extra={})=>openFixturePayerWorker({client:f.client,collectionId:group,enabledAt:f.enabledAt,allocation:true,...extra});
+  const closeDelivery=async(worker)=>{
+   await worker.carrierDelivered();
+   const reply=await worker.drain();
+   assert.equal(reply.gateway_state,'delivered',JSON.stringify({reply,requests:worker.requests,receipt:worker.submitted.message_id}));
+   assert.deepEqual(worker.requests,['POST','GET']);await worker.complete();
+  };
+  // This seeded movement is a different transaction in this member's own statement.
+  // Use the real assignment writer, including for the outgoing leg.
+  const outgoingId=randomUUID();
+  await f.client.query(`INSERT INTO burimunsi.payments(id,collection_id,receiving_account_id,provider,direction,amount_rwf)
+    VALUES($1,$2,'wallet','mtn','outgoing',2500)`,[outgoingId,group]);
+  await assign(outgoingId);assert.deepEqual(await notices(outgoingId),[]);
+  const own=await makePayment('985550001',beneficiaryPhone);
+  await assign(own);
+  let rows=await notices(own);
+  assert.equal(rows.length,1);assert.equal(rows[0].balance,'-1500');
+  const ownAttempt=rows[0].attempt_id;
+  await assert.rejects(assign(own),e=>e.code==='payment_changed');
+  assert.equal((await notices(own))[0].attempt_id,ownAttempt);
+  const worker=await makeWorker({lostClaimReply:true,afterClaim:async()=>{
+   const captured=(await f.client.query('SELECT attempt_id,claim_token,claim_admission FROM private.burimunsi_allocation_receipts WHERE payment_id=$1',[own])).rows[0];
+   await runtime.run('jobs')(async sql=>{
+    await sql.unsafe("SELECT set_config('collect.fence_admission_id',$1,true),set_config('collect.fence_epoch','1',true),set_config('collect.fence_source_sha256',$2,true)",[captured.claim_admission,'a'.repeat(64)]);
+    const [oldWorker]=await sql.unsafe('SELECT private.burimunsi_prepare_allocation_sms($1,$2,$3,$4) AS result',[group,captured.attempt_id,captured.claim_token,sha('amount-only template')]);
+    assert.equal(oldWorker.result,'held');
+   });
+  }});
+  assert.equal((await worker.drain()).outcome,'unknown');
+  assert.equal(worker.submitted.to,beneficiaryPhone);
+  assert.match(worker.submitted.text,/1,000 RWF.*CAT: -1,500 RWF/);
+  assert.doesNotMatch(worker.submitted.text,/2,000/);
+  await closeDelivery(worker);
+  const paidByOther=await makePayment('985550002',phone);
+  await assign(paidByOther);
+  rows=await notices(paidByOther);
+  assert.deepEqual(rows.map(r=>[r.recipient_kind,r.balance]),[['member','-500'],['payer',null]]);
+  const sent=new Map(),splitWorkers=[];
+  for(let i=0;i<2;i++){
+   const worker=await makeWorker({lostReply:true});
+   assert.equal((await worker.drain()).outcome,'unknown');
+   sent.set(worker.submitted.to,worker.submitted.text);
+   splitWorkers.push(worker);
+  }
+  for(const worker of splitWorkers)await closeDelivery(worker);
+  assert.match(sent.get(beneficiaryPhone),/CAT: -500 RWF/);
+  assert.equal(sent.get(phone),'BuriMunsi: Twakiriye ubwishyu bwa 1,000 RWF. Ref: 985550002.');
+  assert.ok((await notices(paidByOther)).every(row=>row.status==='delivered'));
+  const first=await makePayment('985550003',beneficiaryPhone),second=await makePayment('985550004',beneficiaryPhone);
+  const peer=new pg.Client({host:f.cluster.socket,port:f.cluster.port,database:'postgres',user:f.cluster.initialUser});
+  await peer.connect();
+  try {
+   await peer.query('SET ROLE postgres');
+   await Promise.all([assign(first),assign(second,beneficiary,nativeRuntime(peer,group).run('http_admin'))]);
+  } finally {await peer.end();}
+  const simultaneous=[...(await notices(first)),...(await notices(second))].sort((a,b)=>Number(a.balance)-Number(b.balance));
+  assert.deepEqual(simultaneous.map(r=>r.balance),['500','1500']);
+  const statement=await owner(sql=>readMemberPaymentStatement(sql,group,beneficiary,{offset:0}));
+  assert.equal(statement.closingRwf,simultaneous[1].balance);
+  assert.equal(statement.totalCount,5);
+  // A revised consent, even if later re-enabled on the same phone, cannot submit the old body.
+  const revoked=await makeWorker({afterClaim:()=>f.client.query(
+    'UPDATE app.assisted_sms_authorizations SET consent_revision=2 WHERE recipient_user_id=$1',[beneficiary])});
+  assert.equal((await revoked.drain()).outcome,'suppressed');assert.deepEqual(revoked.requests,[]);await revoked.complete();
+  const blocked=await makeWorker();
+  assert.equal((await blocked.drain()).processed,0);assert.deepEqual(blocked.requests,[]);await blocked.complete();
+  assert.equal((await notices(first))[0].status,'suppressed');assert.equal((await notices(second))[0].status,'suppressed');
+  // A third party, duplicate contact, held statement or stale assignment never discloses a balance.
+  const stale=await makePayment('985550005',beneficiaryPhone);await assign(stale);
+  await f.client.query("UPDATE private.burimunsi_allocation_receipts SET allocated_at=now()-interval '25 hours' WHERE payment_id=$1",[stale]);
+  const staleWorker=await makeWorker();assert.equal((await staleWorker.drain()).processed,0);
+  assert.deepEqual(staleWorker.requests,[]);assert.equal((await notices(stale))[0].status,'suppressed');await staleWorker.complete();
+  await f.client.query('INSERT INTO burimunsi.payment_evidence_holds(payment_id,collection_id) VALUES($1,$2)',[own,group]);
+  const held=await makePayment('985550006',phone);await assign(held);
+  assert.deepEqual((await notices(held)).map(r=>r.balance),[null]);
+  await f.client.query('DELETE FROM burimunsi.payment_evidence_holds WHERE payment_id=$1',[own]);
+  await f.client.query('UPDATE app.users SET phone=$1 WHERE id=$2',[beneficiaryPhone,differentMember]);
+  const ambiguous=await makePayment('985550007',beneficiaryPhone);await assign(ambiguous);
+  assert.deepEqual((await notices(ambiguous)).map(r=>r.balance),[null]);
+  await f.client.query('UPDATE app.users SET phone=NULL WHERE id=$1',[differentMember]);
+  const withoutSource=randomUUID();
+  await f.client.query(`INSERT INTO burimunsi.payments(id,collection_id,receiving_account_id,provider,direction,amount_rwf)
+    VALUES($1,$2,'wallet','mtn','incoming',100)`,[withoutSource,group]);
+  await assign(withoutSource);assert.deepEqual((await notices(withoutSource)).map(r=>r.balance),[null]);
+  await f.client.query('DELETE FROM private.fixture_receipt_bindings WHERE user_id=$1',[beneficiary]);
+  const unverified=await makePayment('985550008',phone);await assign(unverified);
+  assert.deepEqual((await notices(unverified)).map(r=>r.balance),[null]);
+  await f.client.query("UPDATE private.burimunsi_allocation_receipts SET next_check_at='infinity' WHERE status='pending'");
+  const direct=uuid(88902),directPhone='+250780000066',account=randomUUID(),session=randomUUID();
+  await f.client.query("INSERT INTO app.users(id,access_status,member_type,momo_number) VALUES($1,'active','direct',$2)",[direct,directPhone]);
+  await f.client.query('INSERT INTO app.memberships(collection_id,user_id,active) VALUES($1,$2,1)',[group,direct]);
+  const currentOffer=async(id)=>(await f.client.query(`SELECT o.purpose,o.revision,o.consumed_at,o.digest
+    FROM private.burimunsi_receipt_preference_offers o JOIN private.burimunsi_allocation_receipts r USING(attempt_id)
+    WHERE r.payment_id=$1`,[id])).rows[0];
+  const redeem=async(token,action,kind='http_admin',db=f.client)=>{
+   const DB={prepare:query=>({bind:(...values)=>compileSql(query,values)}),
+    batch:batch=>nativeRuntime(db,group).run(kind)(async sql=>{
+     await sql.unsafe(`SELECT set_config('burimunsi.collection_id','',true),set_config('collect.fence_admission_id',$1,true),
+       set_config('collect.fence_epoch','1',true),set_config('collect.fence_source_sha256',$2,true)`,[randomUUID(),'a'.repeat(64)]);
+     assert.equal(batch.length,1);return [{results:await sql.unsafe(batch[0].text,batch[0].values)}];
+    })};
+   const request=new Request('https://example.invalid/api/admin/receipt-preference',{method:'POST',
+    headers:{Origin:'https://burimunsi-admin.ikanisa.com','Content-Type':'application/json','X-Collect-Requested-With':'collect-admin'},
+    body:JSON.stringify({token,action})});
+   const response=await receiptPreference(request,{BURIMUNSI_PRODUCT_MODE:'standalone',DB});
+   const reply=await response.json();assert.equal(response.status,reply.status==='unavailable'?410:200);return reply;
+  };
+  const directPayment=async(ref,number=directPhone)=>{
+   const id=await makePayment(ref,number);await assign(id,direct);return id;
+  };
+  // Exercise the audit event written by Android's reviewed-import command. A
+  // plain roster write and unrelated audit events cannot establish a phone.
+  await f.client.query('GRANT INSERT ON private.burimunsi_audit TO collect_runtime');
+  const nativeMember=uuid(88903),nativePhone='+250780000067';
+  await f.client.query("INSERT INTO app.users(id,access_status,member_type,momo_number) VALUES($1,'active','direct',$2)",[nativeMember,nativePhone]);
+  await f.client.query('INSERT INTO app.memberships(collection_id,user_id,active) VALUES($1,$2,1)',[group,nativeMember]);
+  const observedOwnership=async()=> (await f.client.query('SELECT ownership_id,destination_sha256 FROM private.burimunsi_receipt_phone_ownership WHERE member_id=$1',[nativeMember])).rows;
+  const nativeAudit=async(action)=>{const id=randomUUID();await runtime.run('http_collect')(sql=>sql.unsafe(
+    'INSERT INTO private.burimunsi_audit(id,collection_id,actor_id,action,entity_id,request_id,at_ms) VALUES($1,$2,$3,$4,$5,$6,1001)',
+    [id,group,account,action,nativeMember,randomUUID()]));return id;};
+  await nativeAudit('burimunsi.members.imported');assert.deepEqual(await observedOwnership(),[]);
+  const nativeProof=await nativeAudit('burimunsi.members_import.attested');
+  assert.deepEqual(await observedOwnership(),[{ownership_id:nativeProof,destination_sha256:sha(nativePhone)}]);
+  await nativeAudit('burimunsi.members_import.attested');assert.equal((await observedOwnership())[0].ownership_id,nativeProof);
+  const nativeIncoming=await makePayment('985560000',nativePhone);await assign(nativeIncoming,nativeMember);
+  assert.equal((await currentOffer(nativeIncoming)).purpose,'enable');
+  const nativeNotice=await makeWorker();await nativeNotice.drain();assert.doesNotMatch(nativeNotice.submitted.text,/Igiteranyo cyawe/);await closeDelivery(nativeNotice);
+  const beforeAttestation=await directPayment('985560001');
+  assert.equal(await currentOffer(beforeAttestation),undefined);
+  const unapproved=await makeWorker();await unapproved.drain();assert.doesNotMatch(unapproved.submitted.text,/https|Igiteranyo/);await closeDelivery(unapproved);
+  // A reviewed existing member on the standalone browser enrollment path retains
+  // the exact group, member, phone and operator request alongside the ownership attestation.
+  const request=randomUUID();
+  await f.client.query(`INSERT INTO private.burimunsi_command_receipts VALUES($1,$2,$3,$4,'burimunsi.browser_member_enrollment',$5,$6,1000)`,
+    [group,account,request,session,sha(request),{groupId:group,id:direct,phone:directPhone,active:true}]);
+  await f.client.query('INSERT INTO private.burimunsi_audit(id,collection_id,actor_id,action,entity_id,request_id,at_ms) VALUES($1,$2,$3,$4,$5,$6,1000)',
+    [randomUUID(),group,account,'burimunsi.members_import.attested',direct,request]);
+  const thirdParty=await directPayment('985560002',phone);
+  assert.equal(await currentOffer(thirdParty),undefined);
+  const thirdWorker=await makeWorker();await thirdWorker.drain();assert.doesNotMatch(thirdWorker.submitted.text,/https|Igiteranyo/);await closeDelivery(thirdWorker);
+  const invitation=await directPayment('985560003');
+  assert.equal((await notices(invitation))[0].balance,null);
+  const before=await currentOffer(invitation);
+  assert.equal(before.purpose,'enable');assert.equal(before.consumed_at,null);
+  const inviteWorker=await makeWorker();await inviteWorker.drain();
+  const capability=inviteWorker.submitted.text.match(/https:\/\/burimunsi-admin\.ikanisa\.com\/privacy\/r#([a-f0-9]{64})$/)[1];
+  assert.equal(sha(capability),before.digest);assert.doesNotMatch(inviteWorker.submitted.text,/Igiteranyo cyawe/);
+  await closeDelivery(inviteWorker);
+  const unavailable={status:'unavailable'};
+  assert.deepEqual(await redeem(capability,'disable'),unavailable);
+  await assert.rejects(redeem(capability,'enable','jobs'),{code:'42501'});
+  assert.deepEqual(await redeem('b'.repeat(64),'enable'),unavailable);
+  const peer2=new pg.Client({host:f.cluster.socket,port:f.cluster.port,database:'postgres',user:f.cluster.initialUser});
+  await peer2.connect();
+  let enabled;
+  try {
+   await peer2.query('SET ROLE postgres');
+   const choices=await Promise.all([redeem(capability,'enable'),redeem(capability,'enable','http_admin',peer2)]);
+   assert.equal(choices[0].status,'enabled');assert.deepEqual(choices[0],choices[1]);
+   enabled=choices[0];
+   assert.deepEqual(await redeem(capability,'enable'),enabled); // Lost original HTTP acknowledgment.
+   const state=(await f.client.query('SELECT revision::int FROM private.burimunsi_direct_receipt_preferences WHERE collection_id=$1 AND member_id=$2',[group,direct])).rows;
+   assert.deepEqual(state,[{revision:1}]);
+  } finally {await peer2.end();}
+  assert.match(enabled.revoke_token,/^[a-f0-9]{64}$/);assert.notEqual(enabled.revoke_token,capability);
+  assert.deepEqual(await redeem(enabled.revoke_token,'enable'),unavailable);
+  const next=await directPayment('985560004');
+  assert.equal((await notices(next))[0].balance,'4000');
+  const directWorker=await makeWorker();await directWorker.drain();
+  assert.match(directWorker.submitted.text,/CAT: 4,000 RWF/);
+  const unsubscribe=directWorker.submitted.text.match(/https:\/\/burimunsi-admin\.ikanisa\.com\/privacy\/r#-([a-f0-9]{64})$/)[1];
+  assert.notEqual(unsubscribe,enabled.revoke_token);
+  await closeDelivery(directWorker);
+  const awaiting=await directPayment('985560005');
+  const revokingWorker=await makeWorker({afterClaim:async()=>assert.deepEqual(await redeem(unsubscribe,'disable'),{status:'disabled'})});
+  assert.equal((await revokingWorker.drain()).outcome,'suppressed');assert.deepEqual(revokingWorker.requests,[]);await revokingWorker.complete();
+  assert.equal((await notices(awaiting))[0].status,'suppressed');
+  assert.deepEqual(await redeem(enabled.revoke_token,'disable'),unavailable);
+  assert.deepEqual(await redeem(capability,'enable'),unavailable);
+  const after=await directPayment('985560006');assert.equal((await notices(after))[0].balance,null);
+  const afterWorker=await makeWorker();await afterWorker.drain();await closeDelivery(afterWorker);
+  const renew=afterWorker.submitted.text.match(/#([a-f0-9]{64})$/)[1];
+  await f.client.query('UPDATE app.users SET momo_number=$2 WHERE id=$1',[direct,'+250780000062']);
+  assert.deepEqual(await redeem(renew,'enable'),unavailable);
+  await f.client.query('UPDATE app.users SET momo_number=$2 WHERE id=$1',[direct,directPhone]);
+  await f.client.query("UPDATE private.burimunsi_receipt_preference_offers SET expires_at=now()-interval '1 second' WHERE digest=$1",[sha(renew)]);
+  assert.deepEqual(await redeem(renew,'enable'),unavailable);
+  const queuedLate=await directPayment('985560007');
+  await f.client.query("UPDATE private.burimunsi_receipt_preference_offers SET expires_at=now()-interval '1 second' WHERE digest=$1",[(await currentOffer(queuedLate)).digest]);
+  const delayed=await makeWorker();await delayed.drain();
+  assert.doesNotMatch(delayed.submitted.text,/https|Igiteranyo/);await closeDelivery(delayed);
+  // The public statement cannot attest a closing amount above its page limit.
+  const large=uuid(88904),largePhone='+250780000068';
+  await f.client.query("INSERT INTO app.users(id,access_status,member_type,momo_number) VALUES($1,'active','app',$2)",[large,largePhone]);
+  await f.client.query('INSERT INTO app.memberships(collection_id,user_id,active) VALUES($1,$2,1)',[group,large]);
+  await enable(large,largePhone);
+  await f.client.query(`INSERT INTO burimunsi.payments(id,collection_id,receiving_account_id,provider,direction,amount_rwf,member_id)
+    SELECT 'receipt-limit-'||n,$1,'wallet','mtn','incoming',1,$2 FROM generate_series(1,100100) n`,[group,large]);
+  const tooLarge=await makePayment('985560008',largePhone);await assign(tooLarge,large);
+  assert.deepEqual((await notices(tooLarge)).map(r=>r.balance),[null]);
+  await assert.rejects(owner(sql=>readMemberPaymentStatement(sql,group,large,{offset:0})),e=>e.code==='member_statement_scope_too_large');
  });
  await t.test('standalone native paging uses the pinned driver beyond 100,000 group payments',async()=>{
   const fixtureGroup='native-large-fixture';

@@ -222,7 +222,7 @@ export async function readMemberPaymentStatement(sql, groupId, memberId, {offset
 export async function assignPayment(sql,{groupId,paymentId,memberId,expectedVersion}) {
   const [member]=await sql.unsafe(`SELECT m.user_id FROM app.memberships m JOIN app.users u ON u.id=m.user_id
     WHERE m.collection_id=$1 AND m.user_id=$2 AND m.active=1 AND u.access_status='active' AND u.member_type<>'operator'
-    FOR SHARE OF m,u`,[groupId,memberId]);
+    FOR UPDATE OF m FOR SHARE OF u`,[groupId,memberId]);
   requireThat(member?.user_id===memberId,'member_unavailable',409);
   let payment;
   try{

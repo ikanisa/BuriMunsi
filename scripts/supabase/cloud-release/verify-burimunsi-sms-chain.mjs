@@ -104,14 +104,14 @@ if(summary.canonical_installed) {
         AND p.direction='incoming' AND p.member_id IS NOT NULL
       WHERE r.collection_id=s.id AND p.id IS NULL),
     'paymentsWithMultipleGatewayMessages',(SELECT count(*)::int FROM (
-      SELECT r.payment_id FROM private.burimunsi_allocation_receipts r JOIN collect_sms.messages m
+      SELECT DISTINCT r.payment_id FROM private.burimunsi_allocation_receipts r JOIN collect_sms.messages m
         ON m.application_id=r.application_id AND m.idempotency_key='allocation:'||r.attempt_id::text
-      WHERE r.collection_id=s.id GROUP BY r.payment_id HAVING count(*)>1) repeated),
-    'carrierConfirmedPayments',(SELECT count(*)::int FROM private.burimunsi_allocation_receipts r
+      WHERE r.collection_id=s.id GROUP BY r.payment_id,r.destination_sha256 HAVING count(*)>1) repeated),
+    'carrierConfirmedPayments',(SELECT count(DISTINCT r.payment_id)::int FROM private.burimunsi_allocation_receipts r
       JOIN burimunsi.payments p ON p.id=r.payment_id AND p.collection_id=r.collection_id AND p.direction='incoming' AND p.member_id IS NOT NULL
       JOIN collect_sms.messages m ON m.message_id=r.application_id||':allocation:'||r.attempt_id::text
         AND m.application_id=r.application_id AND m.idempotency_key='allocation:'||r.attempt_id::text AND m.kind='receipt'
-      WHERE r.collection_id=s.id AND r.status='delivered' AND r.provider_state='delivered' AND m.state='delivered'
+      WHERE r.collection_id=s.id AND coalesce(to_jsonb(r)->>'recipient_kind','payer')='payer' AND r.status='delivered' AND r.provider_state='delivered' AND m.state='delivered'
         AND encode(sha256(convert_to(m.to_number,'UTF8')),'hex')=r.destination_sha256
         AND encode(sha256(convert_to(m.text,'UTF8')),'hex')=r.body_sha256
         AND EXISTS(SELECT FROM collect_sms.attempt_evidence a WHERE a.message_id=m.message_id

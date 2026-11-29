@@ -34,17 +34,38 @@ export function paymentSmsVariables({ amount, memberBalance, recordedAt, referen
 
 export function renderPaymentSms(facts) {
   const variables = paymentSmsVariables(facts);
-  const pieces = Object.fromEntries(kigali.formatToParts(new Date(variables.recorded_at))
-    .filter(({ type }) => type !== 'literal').map(({ type, value }) => [type, value]));
-  const local = pieces.year + '-' + pieces.month + '-' + pieces.day + ' ' + pieces.hour + ':' + pieces.minute + ' CAT';
   return paymentSmsTemplate.body.replace(/\{\{([a-z_]+)\}\}/g,
-    (_, field) => field === 'recorded_at' ? local : variables[field]);
+    (_, field) => field === 'recorded_at' ? kigaliTime(variables.recorded_at) : variables[field]);
+}
+
+function kigaliTime(instant) {
+  const time = typeof instant === 'string' ? Date.parse(instant) : NaN;
+  if (!Number.isFinite(time)) throw Error('invalid_payment_sms_time');
+  const pieces = Object.fromEntries(kigali.formatToParts(new Date(time))
+    .filter(({ type }) => type !== 'literal').map(({ type, value }) => [type, value]));
+  return pieces.year + '-' + pieces.month + '-' + pieces.day + ' ' + pieces.hour + ':' + pieces.minute + ' CAT';
 }
 
 // The payer can be a different person from the member receiving the allocation.
-export function renderAllocationSms({amount_rwf, reference}) {
+export function renderAllocationSms({amount_rwf, reference, member_balance_rwf, recorded_at, preference_link}) {
   const amount = formattedRwf(amount_rwf, 1);
   const ref = typeof reference === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(reference)
     ? ' Ref: ' + reference + '.' : '';
-  return 'BuriMunsi: Twakiriye ubwishyu bwa ' + amount + ' RWF.' + ref;
+  const acknowledgment = 'BuriMunsi: Twakiriye ubwishyu bwa ' + amount + ' RWF.';
+  let link = '';
+  if (preference_link != null) {
+    const {purpose, token} = preference_link;
+    if (!['enable', 'disable'].includes(purpose) || !/^[a-f0-9]{64}$/.test(token ?? '')) throw Error('invalid_receipt_preference_link');
+    link = purpose === 'enable' ? ' Kwemerera SMS zerekana igiteranyo: https://burimunsi-admin.ikanisa.com/privacy/r#' :
+      ' Guhagarika SMS zerekana igiteranyo: https://burimunsi-admin.ikanisa.com/privacy/r#-';
+    link += token;
+  }
+  if (member_balance_rwf == null) return acknowledgment + ref + link;
+  // PostgreSQL returns the exact signed closing RWF as decimal text; a member
+  // statement can exceed Number precision even though each payment cannot.
+  if (typeof member_balance_rwf !== 'string' || !/^(0|-?[1-9]\d{0,30})$/.test(member_balance_rwf)) {
+    throw Error('invalid_member_statement_balance');
+  }
+  const balance = member_balance_rwf.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return acknowledgment + ' Igiteranyo cyawe cyanditswe muri iri tsinda ku ' + kigaliTime(recorded_at) + ': ' + balance + ' RWF.' + ref + link;
 }
