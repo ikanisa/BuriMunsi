@@ -1,3 +1,4 @@
+import {observationPayload,validateObservationInput} from '../../domain/burimunsi/observation-evidence.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {isObservationCandidate} from '../../domain/burimunsi/postgres-observations.js';
@@ -158,4 +159,19 @@ test('hint wire is opt-in and requires unique exact UTF-16 quotations',()=>{
  assert.throws(()=>bindNativeResponse(route,binding,{reason:opt.reason},{...data,displayHints}));
  for(const hints of [[{...hint,start:2}],[{...hint,end:18}],[hint,hint]])
   assert.throws(()=>bindNativeResponse(route,binding,opt,{...data,displayHints:{...displayHints,hints}}));
+});
+
+test('normal and held uploads bind optional receiving-SIM ambiguity without changing earlier envelopes',()=>{
+ const catchup={...body,sourceMode:'catch_up',complete:false,inboxReceivedAt:'2026-11-11T11:59:00.000Z',sourceKey:'a'.repeat(64)};
+ for(const mode of ['single','multiple','unknown']){
+  const marked={...catchup,receivingSimScope:mode};
+  assert.doesNotThrow(()=>validateNativeRequest('observation',marked));
+  for(const operation of ['observationRecoverHeld','observationRecoverHeldAck']){
+   assert.doesNotThrow(()=>validateNativeRequest(operation,{...marked,expectedConsentGeneration:1}));
+  }
+  assert.equal(observationPayload(validateObservationInput(marked)).receiving_sim_scope,mode);
+ }
+ assert.equal(Object.hasOwn(observationPayload(validateObservationInput(catchup)),'receiving_sim_scope'),false);
+ assert.throws(()=>validateObservationInput({...catchup,receivingSimScope:'paired'}));
+ assert.throws(()=>validateNativeRequest('observation',{...catchup,receivingSimScope:null}));
 });

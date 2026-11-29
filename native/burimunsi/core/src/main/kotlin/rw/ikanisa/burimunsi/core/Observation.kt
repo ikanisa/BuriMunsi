@@ -105,12 +105,14 @@ data class SmsObservation(
     val inboxReceivedAt:String?,
     val subscriptionId:Int?,
     val sourceKey:String?=null,
+    val receivingSimScope:String?=null,
 ) {
     override fun toString()="SmsObservation(redacted)"
     fun valid(profile:ObservationProfile, now:Long):Boolean {
         if(!profile.current(now) || runCatching{Values.requestId(requestId)==requestId}.getOrDefault(false).not())return false
         if(rawSender.length !in 1..96 || rawSender!=rawSender.trim() || rawBody.toByteArray(Charsets.UTF_8).size !in 1..3000 ||
             !((sourceMode=="live"&&complete)||(sourceMode=="catch_up"&&!complete&&inboxReceivedAt!=null)) ||
+            receivingSimScope!=null&&receivingSimScope !in setOf("single","multiple","unknown") ||
             subscriptionId!=null&&subscriptionId<0 || sourceKey!=null&&
                 (sourceMode!="catch_up"||!Regex("[a-f0-9]{64}").matches(sourceKey)))return false
         fun timestamp(value:String?)=value==null||Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z").matches(value)&&

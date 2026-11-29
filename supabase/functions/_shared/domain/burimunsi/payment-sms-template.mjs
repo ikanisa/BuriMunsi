@@ -47,8 +47,20 @@ function kigaliTime(instant) {
 }
 
 // The payer can be a different person from the member receiving the allocation.
-export function renderAllocationSms({amount_rwf, reference, member_balance_rwf, recorded_at, preference_link}) {
+export function renderAllocationSms({amount_rwf, reference, member_balance_rwf, recorded_at, preference_link, receipt_template_version = 2}) {
   const amount = formattedRwf(amount_rwf, 1);
+  let balance;
+  if (member_balance_rwf != null) {
+    // Keep the exact signed PostgreSQL decimal even above Number.MAX_SAFE_INTEGER.
+    if (typeof member_balance_rwf !== 'string' || !/^(0|-?[1-9]\d{0,30})$/.test(member_balance_rwf)) {
+      throw Error('invalid_member_statement_balance');
+    }
+    balance = member_balance_rwf.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    if (receipt_template_version === 2) {
+      return 'BuriMunsi: Twakiriye ubwizigame bwawe bwa ' + amount + '. Balance: ' + balance + '.';
+    }
+    if (receipt_template_version !== 1) throw Error('unknown_member_receipt_template');
+  }
   const ref = typeof reference === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(reference)
     ? ' Ref: ' + reference + '.' : '';
   const acknowledgment = 'BuriMunsi: Twakiriye ubwishyu bwa ' + amount + ' RWF.';
@@ -60,12 +72,7 @@ export function renderAllocationSms({amount_rwf, reference, member_balance_rwf, 
       ' Guhagarika SMS zerekana igiteranyo: https://burimunsi-admin.ikanisa.com/privacy/r#-';
     link += token;
   }
-  if (member_balance_rwf == null) return acknowledgment + ref + link;
-  // PostgreSQL returns the exact signed closing RWF as decimal text; a member
-  // statement can exceed Number precision even though each payment cannot.
-  if (typeof member_balance_rwf !== 'string' || !/^(0|-?[1-9]\d{0,30})$/.test(member_balance_rwf)) {
-    throw Error('invalid_member_statement_balance');
-  }
-  const balance = member_balance_rwf.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  if (balance === undefined) return acknowledgment + ref + link;
+  // Rebuild previously submitted messages for GET reconciliation against their original digest.
   return acknowledgment + ' Igiteranyo cyawe cyanditswe muri iri tsinda ku ' + kigaliTime(recorded_at) + ': ' + balance + ' RWF.' + ref + link;
 }

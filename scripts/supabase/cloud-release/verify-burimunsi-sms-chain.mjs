@@ -94,9 +94,22 @@ async function inspect(statement) {
   if(result.length!==1 || result[0].project!==PROJECT) throw Error('expected_one_burimunsi_project');
   return result[0];
 }
-const summary=await inspect(query);
-if(summary.canonical_installed) {
-  const delivery=summary.allocation_sms_installed ? `,
+export function canonicalPaymentChainSql(allocationInstalled) {
+  // Older allocation tables have one payer row and no member columns.
+  const confirmed=allocationInstalled ? `, confirmed AS MATERIALIZED (
+    SELECT r.payment_id,m.message_id,coalesce(to_jsonb(r)->>'recipient_kind','payer')='payer' AS payer,
+      (to_jsonb(r)->>'recipient_kind'='member' OR to_jsonb(r)->>'balance_member_id' IS NOT NULL) AS member
+    FROM private.burimunsi_allocation_receipts r JOIN scope s ON s.id=r.collection_id
+    JOIN burimunsi.payments p ON p.id=r.payment_id AND p.collection_id=r.collection_id AND p.direction='incoming' AND p.member_id IS NOT NULL
+    JOIN collect_sms.messages m ON m.message_id=r.application_id||':allocation:'||r.attempt_id::text
+      AND m.application_id=r.application_id AND m.idempotency_key='allocation:'||r.attempt_id::text AND m.kind='receipt'
+    WHERE r.status='delivered' AND r.provider_state='delivered' AND m.state='delivered'
+      AND encode(sha256(convert_to(m.to_number,'UTF8')),'hex')=r.destination_sha256
+      AND encode(sha256(convert_to(m.text,'UTF8')),'hex')=r.body_sha256
+      AND EXISTS(SELECT FROM collect_sms.attempt_evidence a WHERE a.message_id=m.message_id
+        AND a.parts_total>0 AND a.delivered_count=a.parts_total)
+  )` : '';
+  const delivery=allocationInstalled ? `,
     'allocationNotices',(SELECT coalesce(jsonb_object_agg(status,n),'{}'::jsonb) FROM
       (SELECT status,count(*)::int n FROM private.burimunsi_allocation_receipts WHERE collection_id=s.id GROUP BY status) states),
     'noticesWithoutIncomingAllocation',(SELECT count(*)::int FROM private.burimunsi_allocation_receipts r
@@ -107,17 +120,16 @@ if(summary.canonical_installed) {
       SELECT DISTINCT r.payment_id FROM private.burimunsi_allocation_receipts r JOIN collect_sms.messages m
         ON m.application_id=r.application_id AND m.idempotency_key='allocation:'||r.attempt_id::text
       WHERE r.collection_id=s.id GROUP BY r.payment_id,r.destination_sha256 HAVING count(*)>1) repeated),
-    'carrierConfirmedPayments',(SELECT count(DISTINCT r.payment_id)::int FROM private.burimunsi_allocation_receipts r
-      JOIN burimunsi.payments p ON p.id=r.payment_id AND p.collection_id=r.collection_id AND p.direction='incoming' AND p.member_id IS NOT NULL
-      JOIN collect_sms.messages m ON m.message_id=r.application_id||':allocation:'||r.attempt_id::text
-        AND m.application_id=r.application_id AND m.idempotency_key='allocation:'||r.attempt_id::text AND m.kind='receipt'
-      WHERE r.collection_id=s.id AND coalesce(to_jsonb(r)->>'recipient_kind','payer')='payer' AND r.status='delivered' AND r.provider_state='delivered' AND m.state='delivered'
-        AND encode(sha256(convert_to(m.to_number,'UTF8')),'hex')=r.destination_sha256
-        AND encode(sha256(convert_to(m.text,'UTF8')),'hex')=r.body_sha256
-        AND EXISTS(SELECT FROM collect_sms.attempt_evidence a WHERE a.message_id=m.message_id
-          AND a.parts_total>0 AND a.delivered_count=a.parts_total))` : '';
-  const canonical = await inspect(`WITH scope AS
-    (SELECT min(collection_id) AS id FROM private.burimunsi_scopes HAVING count(*)=1)
+    'carrierConfirmedPayments',(SELECT count(DISTINCT payment_id)::int FROM confirmed WHERE payer),
+    'carrierConfirmedPayerPayments',(SELECT count(DISTINCT payment_id)::int FROM confirmed WHERE payer),
+    'carrierConfirmedMemberPayments',(SELECT count(DISTINCT payment_id)::int FROM confirmed WHERE member),
+    'carrierConfirmedMessages',(SELECT count(DISTINCT message_id)::int FROM confirmed),
+    'paymentsWithAllReceiptsCarrierConfirmed',(SELECT count(*)::int FROM (
+      SELECT r.payment_id FROM private.burimunsi_allocation_receipts r LEFT JOIN confirmed c
+        ON c.payment_id=r.payment_id AND c.message_id=r.application_id||':allocation:'||r.attempt_id::text
+      WHERE r.collection_id=s.id GROUP BY r.payment_id HAVING count(*)=count(c.message_id)) all_confirmed)` : '';
+  return `WITH scope AS
+    (SELECT min(collection_id) AS id FROM private.burimunsi_scopes HAVING count(*)=1) ${confirmed}
     SELECT f.project_ref AS project,f.epoch,jsonb_build_object(
       'payments',(SELECT count(*)::int FROM burimunsi.payments WHERE collection_id=s.id),
       'byDirectionAndAllocation',(SELECT coalesce(jsonb_object_agg(direction||'_'||allocation_state,n),'{}'::jsonb)
@@ -128,44 +140,51 @@ if(summary.canonical_installed) {
       'storedRawEnvelopes',(SELECT count(*)::int FROM burimunsi.raw_sms WHERE collection_id=s.id),
       'durableHistoricalHolds',(SELECT count(*)::int FROM private.burimunsi_held_observation_sources h
         JOIN private.burimunsi_unresolved_observations o USING(source_id) WHERE o.collection_id=s.id)
-      ${delivery}) AS payments FROM private.collect_fence_control f CROSS JOIN scope s WHERE f.singleton`);
-  if(canonical.epoch!==summary.epoch)throw Error('release_changed_during_readback');
-  summary.canonical=canonical.payments;
+      ${delivery}) AS payments FROM private.collect_fence_control f CROSS JOIN scope s WHERE f.singleton`;
 }
-if (summary.verified_inbox_installed) {
-  const check = await inspect(`WITH latest AS MATERIALIZED (
-    SELECT c.* FROM private.burimunsi_inbox_checks c JOIN private.burimunsi_scopes s USING (collection_id)
-    ORDER BY c.checked_at DESC, c.installation_id LIMIT 1
-  ), page AS MATERIALIZED (
-    SELECT i.source_id, h.source_id AS held, w.source_id AS witnessed, w.prior_source_id,
-      w.prior_payment_id, j.state AS job_state, j.phase AS job_phase, p.id AS canonical_payment
-    FROM latest c JOIN private.burimunsi_inbox_check_items i USING (collection_id,installation_id)
-    LEFT JOIN private.burimunsi_held_observation_sources h ON h.source_id=i.source_id
-    LEFT JOIN private.burimunsi_verified_inbox_recoveries w ON w.source_id=i.source_id
-    LEFT JOIN private.burimunsi_auto_sms_jobs j ON j.source_id=i.source_id AND j.collection_id=c.collection_id
-    LEFT JOIN burimunsi.payments p ON p.collection_id=c.collection_id
-      AND p.id=coalesce(w.prior_payment_id,j.payment_id,j.transaction_id)
-  )
-  SELECT f.project_ref AS project, f.epoch, statement_timestamp() AS observed_at,
-    (SELECT jsonb_build_object('state',c.state,'checkedAt',to_timestamp(c.checked_at/1000.0),
-      'pageItems',c.page_items,'candidateCount',CASE WHEN c.state<>'checking' THEN c.report->'candidateCount' END,
-      'missingCount',CASE WHEN c.state<>'checking' THEN c.report->'missingCount' END,
-      'pendingCount',CASE WHEN c.state<>'checking' THEN c.report->'pendingCount' END,
-      'headsMatch',CASE WHEN c.state='verified' AND (c.report->>'candidateCount')::int=0 THEN true
-        WHEN c.state<>'checking' AND c.report->>'phoneLatestKey' IS NOT NULL THEN
-          (c.report->>'phoneLatestKey') IS NOT DISTINCT FROM (c.report->>'parsedLatestKey') END) FROM latest c) AS phone,
-    count(p.source_id)::int AS matched_sources, count(p.held)::int AS original_holds,
-    count(*) FILTER(WHERE p.held IS NOT NULL AND p.witnessed IS NULL)::int AS holds_awaiting_witness,
-    count(p.prior_source_id)::int AS prior_sources_reused,
-    count(*) FILTER(WHERE p.witnessed IS NOT NULL AND p.prior_source_id IS NULL)::int AS new_sources_verified,
-    count(*) FILTER(WHERE p.witnessed IS NOT NULL AND p.prior_source_id IS NULL AND p.job_phase='finished')::int AS new_jobs_finished,
-    count(*) FILTER(WHERE p.witnessed IS NOT NULL AND p.prior_source_id IS NULL AND p.canonical_payment IS NOT NULL)::int AS new_sources_with_payment,
-    (SELECT coalesce(jsonb_object_agg(job_state,n),'{}'::jsonb) FROM
-      (SELECT job_state,count(*)::int AS n FROM page WHERE job_state IS NOT NULL GROUP BY job_state) states) AS page_job_states
-  FROM private.collect_fence_control f LEFT JOIN page p ON true WHERE f.singleton GROUP BY f.project_ref,f.epoch`);
-  if (check.epoch !== summary.epoch) throw Error('release_changed_during_inbox_readback');
-  const {project, epoch, ...coverage} = check;
-  summary.inboxRecovery = coverage;
+
+if (import.meta.main) {
+  const summary=await inspect(query);
+  if(summary.canonical_installed) {
+    const canonical = await inspect(canonicalPaymentChainSql(summary.allocation_sms_installed));
+    if(canonical.epoch!==summary.epoch)throw Error('release_changed_during_readback');
+    summary.canonical=canonical.payments;
+  }
+  if (summary.verified_inbox_installed) {
+    const check = await inspect(`WITH latest AS MATERIALIZED (
+      SELECT c.* FROM private.burimunsi_inbox_checks c JOIN private.burimunsi_scopes s USING (collection_id)
+      ORDER BY c.checked_at DESC, c.installation_id LIMIT 1
+    ), page AS MATERIALIZED (
+      SELECT i.source_id, h.source_id AS held, w.source_id AS witnessed, w.prior_source_id,
+        w.prior_payment_id, j.state AS job_state, j.phase AS job_phase, p.id AS canonical_payment
+      FROM latest c JOIN private.burimunsi_inbox_check_items i USING (collection_id,installation_id)
+      LEFT JOIN private.burimunsi_held_observation_sources h ON h.source_id=i.source_id
+      LEFT JOIN private.burimunsi_verified_inbox_recoveries w ON w.source_id=i.source_id
+      LEFT JOIN private.burimunsi_auto_sms_jobs j ON j.source_id=i.source_id AND j.collection_id=c.collection_id
+      LEFT JOIN burimunsi.payments p ON p.collection_id=c.collection_id
+        AND p.id=coalesce(w.prior_payment_id,j.payment_id,j.transaction_id)
+    )
+    SELECT f.project_ref AS project, f.epoch, statement_timestamp() AS observed_at,
+      (SELECT jsonb_build_object('state',c.state,'checkedAt',to_timestamp(c.checked_at/1000.0),
+        'pageItems',c.page_items,'candidateCount',CASE WHEN c.state<>'checking' THEN c.report->'candidateCount' END,
+        'missingCount',CASE WHEN c.state<>'checking' THEN c.report->'missingCount' END,
+        'pendingCount',CASE WHEN c.state<>'checking' THEN c.report->'pendingCount' END,
+        'headsMatch',CASE WHEN c.state='verified' AND (c.report->>'candidateCount')::int=0 THEN true
+          WHEN c.state<>'checking' AND c.report->>'phoneLatestKey' IS NOT NULL THEN
+            (c.report->>'phoneLatestKey') IS NOT DISTINCT FROM (c.report->>'parsedLatestKey') END) FROM latest c) AS phone,
+      count(p.source_id)::int AS matched_sources, count(p.held)::int AS original_holds,
+      count(*) FILTER(WHERE p.held IS NOT NULL AND p.witnessed IS NULL)::int AS holds_awaiting_witness,
+      count(p.prior_source_id)::int AS prior_sources_reused,
+      count(*) FILTER(WHERE p.witnessed IS NOT NULL AND p.prior_source_id IS NULL)::int AS new_sources_verified,
+      count(*) FILTER(WHERE p.witnessed IS NOT NULL AND p.prior_source_id IS NULL AND p.job_phase='finished')::int AS new_jobs_finished,
+      count(*) FILTER(WHERE p.witnessed IS NOT NULL AND p.prior_source_id IS NULL AND p.canonical_payment IS NOT NULL)::int AS new_sources_with_payment,
+      (SELECT coalesce(jsonb_object_agg(job_state,n),'{}'::jsonb) FROM
+        (SELECT job_state,count(*)::int AS n FROM page WHERE job_state IS NOT NULL GROUP BY job_state) states) AS page_job_states
+    FROM private.collect_fence_control f LEFT JOIN page p ON true WHERE f.singleton GROUP BY f.project_ref,f.epoch`);
+    if (check.epoch !== summary.epoch) throw Error('release_changed_during_inbox_readback');
+    const {project, epoch, ...coverage} = check;
+    summary.inboxRecovery = coverage;
+  }
+  record('sms-chain-' + Date.now() + '.json', summary);
+  console.log(JSON.stringify(summary, null, 2));
 }
-record('sms-chain-' + Date.now() + '.json', summary);
-console.log(JSON.stringify(summary, null, 2));

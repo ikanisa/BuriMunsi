@@ -23,6 +23,24 @@ const healthAndSms = ['system_health.read', 'sms.read'];
 const nativeQueue = {pending: 0, retrying: 0, blocked: 0, unmatched: 0, posted: 7, oldest_pending_seconds: null};
 
 describe('SMS oversight', () => {
+  it('reports allocation receipts by intended recipient, preserving unknown evidence and the oldest outstanding age',async()=>{
+    const source=sample();
+    const empty={counts:{pending:0,gateway_accepted:0,sent:0,delivered:0,failed:0,unknown:0,suppressed:0,expired:0},
+      reasons:{},unobserved:0,oldest_pending_seconds:null,oldest_outstanding_seconds:null};
+    const payer={...empty,counts:{...empty.counts,delivered:2,unknown:1},unobserved:1,oldest_outstanding_seconds:125};
+    const member={...empty,counts:{...empty.counts,failed:1,sent:1},reasons:{carrier_report_overdue:1},oldest_outstanding_seconds:30};
+    const sampleFor=(role:unknown)=>({...source,scope:'admin_sms_health',queues:{...source.queues,burimunsi_sms:nativeQueue,
+      burimunsi_allocation_sms:{payer,member:role}}});
+    const request=vi.fn(async()=>sampleFor(member));
+    const view=renderOversight(<SmsOversight request={request} permissions={healthAndSms} authorityKey="operator" preferSmsHealth inInbox />);
+    expect(await screen.findByText(/Payer · 2 reported delivered · 1 outcome unknown · 1 without gateway evidence · oldest outstanding 2m/)).toBeVisible();
+    expect(await screen.findByText(/Member · 1 sent · 1 failed · 1 carrier report.*overdue · oldest outstanding 30s/)).toBeVisible();
+    expect(()=>parseSmsOversight(sampleFor({...member,oldest_outstanding_seconds:null}),'admin_sms_health')).toThrow();
+    expect(()=>parseSmsOversight(sampleFor({...empty,unobserved:1}),'admin_sms_health')).toThrow();
+    view.unmount();
+    renderOversight(<SmsOversight request={vi.fn(async()=>sampleFor(empty))} permissions={healthAndSms} authorityKey="operator" preferSmsHealth inInbox />);
+    expect(await screen.findByText('Member · No receipts recorded')).toBeVisible();
+  });
   it('keeps idle standalone health checks 30 seconds apart and immediately refreshes a receipt change', async () => {
     vi.useFakeTimers();
     const request = vi.fn(async () => ({...sample(), scope: 'admin_sms_health'}));

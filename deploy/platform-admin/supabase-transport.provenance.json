@@ -298,5 +298,12 @@
     },
     "change": "Serve the standalone member’s private receipt preference and confirm or withdraw balance texts from their verified phone.",
     "deployed": false
+  },
+  "burimunsi_allocation_receipt_controls": {
+    "source_sha256s": {
+      "receipt-preference-copy.mjs": "66d5d8f389453ea871fc94d42854b847f21d4ad62fb01a2eaab29a2cfc3818bf"
+    },
+    "change": "Explain how members can turn off balance texts using their saved link or original invitation.",
+    "deployed": false
   }
 }

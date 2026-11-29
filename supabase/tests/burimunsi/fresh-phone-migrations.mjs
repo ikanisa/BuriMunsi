@@ -10,8 +10,7 @@ import {readRecordedHistory, readRecordedSql} from '../../../scripts/supabase/cl
 const root = new URL('../../../', import.meta.url);
 const file = path => readFile(new URL(path,root),'utf8');
 const migration = name => file('supabase/migrations/'+name);
-// Current collection phone/session dependencies in the e714 source. The
-// gateway-only 221915/222040 wake migrations are outside this read fixture.
+// Exercise the forward release against the restored BuriMunsi and gateway schemas.
 const latest = [
   '20261122190000_burimunsi_phone_operator_accounts.sql',
   '20261122191000_burimunsi_sms_completeness.sql',
@@ -19,10 +18,12 @@ const latest = [
   '20261122191200_burimunsi_known_device_login_budget.sql',
   '20261122191300_burimunsi_event_driven_jobs.sql',
   '20261122191400_burimunsi_admin_realtime.sql',
+  '20261122191500_burimunsi_gateway_realtime_wake.sql',
   '20261122200000_burimunsi_admin_handset_intake.sql',
   '20261122201000_burimunsi_admin_inbox_coverage.sql',
   '20261122202000_burimunsi_current_admin_inbox_authority.sql',
   '20261122203000_burimunsi_phone_admin_sms_read_scope.sql',
+  '20261122204000_burimunsi_unpaired_sender_wake.sql',
   '20261123061132_burimunsi_single_admin.sql',
   '20261124080000_burimunsi_read_admission.sql',
   '20261124081102_burimunsi_inbox_check_freshness.sql',
@@ -39,6 +40,13 @@ const latest = [
   '20261126170200_burimunsi_admin_home_sms_balance.sql',
   '20261127222536_burimunsi_payment_evidence_and_listing.sql',
   '20261129170000_burimunsi_member_allocation_receipts.sql',
+  '20261129173000_burimunsi_receipt_template.sql',
+  '20261129180000_burimunsi_receipt_consent.sql',
+  '20261129181000_burimunsi_receipt_source_proof.sql',
+  '20261129181500_burimunsi_receipt_delivery_reports.sql',
+  '20261129182000_burimunsi_allocation_sender_wake.sql',
+  '20261129183000_burimunsi_receipt_admin.sql',
+  '20261129184000_burimunsi_receipt_retention_inventory.sql',
 ];
 
 export async function verifyFreshPhoneReads({owner,admin,database,fixtureRoot}) {
@@ -107,13 +115,8 @@ export async function verifyFreshPhoneReads({owner,admin,database,fixtureRoot}) 
   const source = control.source_sha256, hold = [randomUUID(),control.epoch,source];
   await owner.query('SELECT private.collect_fence_begin_quiesce($1,$2,$3)',hold);
   await owner.query('SELECT private.collect_fence_drain($1,$2,$3)',hold);
-  // Gateway and outbound providers run elsewhere. These empty relations are
-  // enough for the unconfigured monitor branches; never run a gateway here.
-  await admin.query(`CREATE SCHEMA IF NOT EXISTS collect_sms;
-    CREATE TABLE IF NOT EXISTS collect_sms.messages(message_id text PRIMARY KEY,application_id text,kind text,idempotency_key text,state text,text text);
-    CREATE TABLE IF NOT EXISTS collect_sms.devices(last_seen_at text,ready bigint,revoked_at text,allowed_kinds text);
-    ALTER TABLE collect_sms.messages OWNER TO postgres;ALTER TABLE collect_sms.devices OWNER TO postgres;
-    GRANT USAGE ON SCHEMA collect_sms TO postgres`);
+  // The historical migration archive includes the real, unprovisioned gateway.
+  assert.equal((await owner.query("SELECT to_regprocedure('collect_sms.work_assert_write(uuid,bigint,text)') IS NOT NULL AS present")).rows[0].present,true);
   for (const name of latest) await apply(name);
   await owner.query('SELECT private.collect_fence_release_v3($1,$2,$3)',[randomUUID(),control.epoch,source]);
   // Reuse the checked-in lock with cached-only imports. The child may connect

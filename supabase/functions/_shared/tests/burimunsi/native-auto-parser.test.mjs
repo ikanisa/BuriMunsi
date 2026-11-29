@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {NATIVE_AUTO_EXTRACTION_SCHEMA,NATIVE_AUTO_SCHEMA_VERSION,prepareNativeAutoExtraction,validateNativeAutoExtraction,proveNativeAutoCredit} from '../../domain/burimunsi/native-auto-parser.js';
+import {NATIVE_AUTO_EXTRACTION_SCHEMA,NATIVE_AUTO_SCHEMA_VERSION,prepareNativeAutoExtraction,validateNativeAutoExtraction,proveNativeAutoCredit,nativeReceiptSourceProof} from '../../domain/burimunsi/native-auto-parser.js';
 import {MOMO_SCHEMA_VERSION} from '../../domain/momo_pipeline.js';
 import {matchNativeSmsMember} from '../../domain/burimunsi/native-sms-member-match.js';
 
@@ -798,4 +798,50 @@ test('the in-clause carrier date must be a complete, quoted and validated timest
  }
  assert.equal(proveNativeAutoCredit(source(valid),account,{...values,transaction_datetime_raw:null,
   evidence:{...values.evidence,transaction_datetime:null}}),false);
+});
+
+test('payer SMS requires the complete number in the sending party of the original carrier credit',()=>{
+ const payer='0788123456',support='0788999111',wallet='0788000002';
+ const party='from Example Person ('+payer+')',base=incoming.replace('from Example Person.',party+'.');
+ const output={...incomingOutput,schema_version:NATIVE_AUTO_SCHEMA_VERSION,wallet_effect:'credit',
+  payer_identifier_raw:payer,evidence:{...incomingOutput.evidence,payer:party}};
+ const proof=(body,value=output,metadata={})=>{
+  const original={...source(body),...metadata},parsed=validateNativeAutoExtraction(original,account,value);
+  assert.equal(parsed.kind,'parsed');return nativeReceiptSourceProof(original,account,value,parsed);
+ };
+ const multi=base+' Support: '+support+'. Your wallet number: '+wallet+'.';
+ assert.deepEqual(proof(multi,output,{receiving_sim_scope:'multiple'}),{payer:'+250788123456',
+  wallet,walletAmbiguous:false,simScope:'multiple',walletReference:'ABC123'});
+ assert.equal(proof(base).simScope,'unknown');
+ for(const [raw,quote] of [[support,'Support: '+support],[wallet,'Your wallet number: '+wallet],[payer.slice(1),party]]){
+  assert.equal(proof(multi,{...output,payer_identifier_raw:raw,evidence:{...output.evidence,payer:quote}}).payer,null);
+ }
+ assert.equal(proof(base+' Another payer: 0788010101.').payer,null);
+ const masked=party.replace(payer,'*****456');
+ assert.equal(proof(base.replace(party,masked),{...output,payer_identifier_raw:'*****456',
+  evidence:{...output.evidence,payer:masked}}).payer,null);
+ const unnamed='from '+payer;
+ assert.equal(proof(base.replace(party,unnamed),{...output,payer_name_raw:null,
+  evidence:{...output.evidence,payer:unnamed}}).payer,'+250788123456');
+ const mixed=proof(multi+' Receiving wallet: 0788000003.');
+ assert.equal(mixed.wallet,null);assert.equal(mixed.walletAmbiguous,true);assert.equal(mixed.payer,null);
+ assert.equal(proof(base+' Customer note: thank you. Your wallet number: '+wallet+'.').wallet,null);
+ assert.equal(proof(base+' Recipient: '+wallet+'.').wallet,null);
+ const another=proof(base+' Second payment of 200 RWF. Your wallet number: '+wallet+'.');
+ assert.equal(another.wallet,null);assert.equal(another.walletAmbiguous,true);
+});
+
+test('an outgoing receipt cannot use the receiving party’s wallet as the Admin’s debited wallet',()=>{
+ const original='You have sent 250 RWF to Example Shop. Reference: TX123.';
+ const output=extraction({schema_version:NATIVE_AUTO_SCHEMA_VERSION,wallet_effect:'debit',event_kind:'outgoing',
+  payment_outcome:'successful',principal_amount_raw:'250',currency_raw:'RWF',transaction_id_raw:'TX123',
+  evidence:{incoming_success:'You have sent',principal:'You have sent 250 RWF',transaction_id:'Reference: TX123',
+   transaction_datetime:null,payer:null,fee:null,wallet_balance_after:null}});
+ for(const [label,expected] of [['Receiving wallet',null],['Your wallet number','0788000002'],['Debited wallet','0788000002']]){
+  const raw={...source(original+' '+label+': 0788000002.'),receiving_sim_scope:'multiple'};
+  const parsed=validateNativeAutoExtraction(raw,account,output);
+  assert.equal(parsed.kind,'parsed');
+  const evidence=nativeReceiptSourceProof(raw,account,output,parsed);
+  assert.equal(evidence.payer,null);assert.equal(evidence.wallet,expected,label);
+ }
 });

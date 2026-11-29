@@ -71,10 +71,17 @@ reference. The member's balance goes to their own verified number.
 For a roster member whose ownership of the number was verified during
 enrollment, the first eligible self-payment receipt includes a private link.
 The member can turn on balance texts there without an account and can turn them
-off from the confirmation page or a later receipt. Existing verified app
-members use their group receipt preference. Consent changes are checked again
-before sending. The gateway reports delivery once the carrier acknowledges
-every message part. The integration sends receipts for new incoming allocations.
+off there, with their saved turn-off link, or by reopening the original
+invitation. Existing verified app members use their group receipt preference.
+The gateway rechecks consent and phone ownership before granting the handset
+its final sending permit. A phone returning online must obtain that permit.
+A permit already handed to the phone or a message already sent cannot be recalled.
+
+For a 1,000 RWF allocation that brings the member's recorded balance to 4,000
+RWF, the member receives `BuriMunsi: Twakiriye ubwizigame bwawe bwa 1,000. Balance: 4,000.`
+Admin shows the payer and member outcomes on the payment. Carrier delivery
+requires a report for every message part. A fully sent message whose carrier
+report is overdue has its own status explanation.
 
 Release verification checks the profile-based SMS consent and access model,
 raw SMS retention, parsing, the single Payments list and member allocation.

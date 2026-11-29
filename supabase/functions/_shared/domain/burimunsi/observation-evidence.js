@@ -18,7 +18,7 @@ const requiredInputKeys = [
   'inboxReceivedAt',
   'subscriptionId',
 ];
-const inputKeys = [...requiredInputKeys, 'sourceKey'];
+const inputKeys = [...requiredInputKeys, 'sourceKey', 'receivingSimScope'];
 const reconcileKeys = [
   'sourceKey',
   'bodySha256',
@@ -80,6 +80,7 @@ export function validateObservationInput(value) {
     'invalid_request',
     400,
   );
+  requireObservation(input.receivingSimScope === undefined || ['single','multiple','unknown'].includes(input.receivingSimScope), 'invalid_request', 400);
   requireObservation(subscription(input.subscriptionId), 'invalid_request', 400);
   requireObservation(
     (input.sourceMode === 'live' && input.complete === true) ||
@@ -195,6 +196,7 @@ export function observationPayload(value) {
     service_centre_at: value.serviceCentreAt,
     inbox_received_at: value.inboxReceivedAt,
     subscription_id: value.subscriptionId,
+    ...(value.receivingSimScope === undefined ? {} : {receiving_sim_scope: value.receivingSimScope}),
     provenance: 'native_observation_unverified',
   };
 }

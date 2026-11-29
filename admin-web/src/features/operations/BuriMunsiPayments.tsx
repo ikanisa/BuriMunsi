@@ -7,6 +7,7 @@ import {CompactText, Button, Card, ErrorState, LoadingState, PageHeader} from '.
 import {Facts} from './OperationsRecords';
 import {ReceiverSmsPanel} from './ReceiverSmsPanel';
 import {CanonicalPaymentEvidence, mayViewPaymentSms} from './CanonicalPaymentEvidence';
+import {AllocationReceiptStatus, mayViewReceiptStatus} from './AllocationReceiptStatus';
 import {PaymentAllocationWizard} from './PaymentAllocationWizard';
 import {FinancialAnalysisTable, type FinancialColumn} from './FinancialAnalysisTable';
 import {PaymentTotalsSummary} from './PaymentFlowTotals';
@@ -242,12 +243,13 @@ function PaymentDetail({id, row, search, onClose, result, retry}: {id:string; ro
   const hasSms = payment?.sourceId && mayViewPaymentSms(user,payment.groupId) && session.status === 'authenticated' &&
     session.isCurrentAuthority(session.epoch,user.id,user.sessionId);
   const inlineSmsHeading = row && hasSms ? id+'-original' : undefined;
+  const showReceipts = payment?.direction === 'incoming' && payment.state === 'allocated' && mayViewReceiptStatus(user,payment.groupId);
   const heading = !payment || !row ? reference ?? 'Payment details' : inlineSmsHeading ? 'Original SMS' : null;
   const extra = (counterparty || recovery) && <div className="payment-detail-options">{counterparty}{recovery}</div>;
   return <section id={id} className={'payment-detail' + (payment ? ' admin-content-enter' : '')}
     aria-label="Payment details" aria-describedby={referenceId}>
     <header className="payment-detail-heading">
-      {heading ? <h2 id={inlineSmsHeading ?? (!row ? referenceId : undefined)}>{heading}</h2> : extra || <p>No additional details.</p>}
+      {heading ? <h2 id={inlineSmsHeading ?? (!row ? referenceId : undefined)}>{heading}</h2> : extra || (!showReceipts && <p>No additional details.</p>)}
       <Button onClick={onClose}>Close</Button>
     </header>
     {!result ? <LoadingState label="Loading payment" layout="details" /> : result.status === 'error' ? <ErrorState message={result.message} onRetry={retry} /> :
@@ -262,6 +264,7 @@ function PaymentDetail({id, row, search, onClose, result, retry}: {id:string; ro
         {row && reference && reference !== recordedText(row.ftId) && <p>Current reference <span id={referenceId}>{reference}</span></p>}
         {payment.sourceId && payment.groupId && <CanonicalPaymentEvidence key={payment.sourceId} paymentId={payment.id}
           group={payment.groupId} sourceId={payment.sourceId} headingId={inlineSmsHeading} />}
+        {showReceipts && payment.groupId && <AllocationReceiptStatus paymentId={payment.id} groupId={payment.groupId} />}
         {heading && extra}
       </>}
   </section>;

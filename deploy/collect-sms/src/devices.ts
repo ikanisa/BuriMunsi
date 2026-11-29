@@ -1,5 +1,6 @@
 import type { Context } from "npm:hono@4.13.16";
 import { device } from "./auth.ts";
+import { GatewayDatabase, prepareGatewayRead } from "./postgres.ts";
 import type {
   AppEnv,
   DeviceEvent,
@@ -157,7 +158,34 @@ AND EXISTS(SELECT 1 FROM applications a WHERE a.application_id=m.application_id 
 AND (m.requires_fresh_decision=0 OR m.eligibility_until>?)
 AND (m.campaign_id IS NULL OR EXISTS(SELECT 1 FROM campaigns c WHERE c.campaign_id=m.campaign_id AND c.status='running' AND c.scheduled_at<=? AND c.not_after>?))
 AND (m.otp_challenge_id IS NULL OR EXISTS(SELECT 1 FROM otp_challenges o JOIN otp_slots s ON s.current_challenge_id=o.challenge_id WHERE o.challenge_id=m.otp_challenge_id AND o.consumed_at IS NULL AND o.expires_at>?))`;
-function job(row: MessageRow, slot: number | null): Job {
+const allocationMessage = "(m.idempotency_key LIKE 'allocation:%' OR m.message_id LIKE '%:allocation:%')";
+
+function isAllocation(row: MessageRow) {
+  return row.idempotency_key?.startsWith("allocation:") || row.message_id.includes(":allocation:");
+}
+
+async function allocationGate(c: Context<AppEnv>, installation: string) {
+  const standalone = c.env.BURIMUNSI_PRODUCT_MODE === "standalone";
+  if (!standalone) {
+    // A mode change must not release a previously armed BuriMunsi receipt.
+    // Older shared installations have no BuriMunsi journal or consent function.
+    if (!(c.env.DB instanceof GatewayDatabase)) return null;
+    const installed = await prepareGatewayRead(c.env.DB,
+      "SELECT to_regprocedure('collect_sms.burimunsi_allocation_gate(text,text,text,text,text,bigint,text)') IS NOT NULL AS installed",
+    ).first<boolean>("installed");
+    if (!installed) return null;
+  }
+  // Outstanding receipts still need current consent when the scheduler is stopped.
+  const group = c.env.BURIMUNSI_PAYMENT_SMS_COLLECTION_ID;
+  const bindings = [installation, await sha256(c.req.header("Authorization")!.slice(7)),
+    standalone && group && group === c.env.BURIMUNSI_COLLECTION_ID ? group : null, standalone ? c.env.OPENSMS_RECEIPT_APPLICATION_ID ?? null : null];
+  return {
+    bindings,
+    filter: ` AND CASE WHEN ${allocationMessage} THEN collect_sms.burimunsi_allocation_gate(?,?,?,?,m.message_id,NULL,'claim')='allow' ELSE true END`,
+  };
+}
+
+function job(row: MessageRow, slot: number | null, online: boolean): Job {
   return {
     message_id: row.message_id,
     application_id: row.application_id,
@@ -172,6 +200,7 @@ function job(row: MessageRow, slot: number | null): Job {
     assignment_version: row.assignment_version,
     ...(slot === null ? {} : { sim_slot: slot }),
     ...(row.campaign_id ? { campaign_id: row.campaign_id } : {}),
+    ...(online && isAllocation(row) ? { requires_online_permit: true } : {}),
   };
 }
 export async function pullJobs(c: Context<AppEnv>) {
@@ -190,6 +219,9 @@ export async function pullJobs(c: Context<AppEnv>) {
       cancellations: [],
       dispatch_permit_until: now,
     });
+  const gate = await allocationGate(c, p.id);
+  const filter = gate?.filter ?? "";
+  const bindings = gate?.bindings ?? [];
   await c.env.DB.batch([
     c.env.DB.prepare(
       "UPDATE devices SET last_seen_at=? WHERE installation_id=?",
@@ -197,12 +229,13 @@ export async function pullJobs(c: Context<AppEnv>) {
     c.env.DB.prepare(
       "UPDATE messages SET state='expired',updated_at=? WHERE owner_installation_id IS NULL AND not_after<=? AND state='accepted'",
     ).bind(now, now),
+    ...(gate ? [c.env.DB.prepare("SELECT collect_sms.burimunsi_allocation_gate(?,?,?,?,NULL,NULL,'refresh')").bind(...bindings)] : []),
     c.env.DB.prepare(
       `UPDATE messages SET owner_installation_id=?,assignment_version=assignment_version+1,state='assigned',updated_at=? WHERE owner_installation_id IS NULL AND message_id IN(
-SELECT m.message_id FROM messages m WHERE m.owner_installation_id IS NULL AND m.state='accepted' AND ${ELIGIBLE}
+SELECT m.message_id FROM messages m WHERE m.owner_installation_id IS NULL AND m.state='accepted' AND ${ELIGIBLE}${filter}
 AND EXISTS(SELECT 1 FROM devices d,json_each(d.allowed_kinds) k WHERE d.installation_id=? AND d.ready=1 AND d.revoked_at IS NULL AND k.value=m.kind)
 ORDER BY CASE m.kind WHEN 'otp' THEN 4 WHEN 'receipt' THEN 3 WHEN 'operation' THEN 2 ELSE 1 END DESC,m.priority DESC,m.created_at,m.message_id
-LIMIT MAX(0,?-(SELECT COUNT(*) FROM messages held WHERE held.owner_installation_id=? AND held.state IN('assigned','phone_accepted','queued') AND ${ELIGIBLE.replace(/\bm\./g, "held.")})))`,
+LIMIT MAX(0,?-(SELECT COUNT(*) FROM messages held WHERE held.owner_installation_id=? AND held.state IN('assigned','phone_accepted','queued') AND ${(ELIGIBLE + filter).replace(/\bm\./g, "held.")})))`,
     ).bind(
       p.id,
       now,
@@ -212,6 +245,7 @@ LIMIT MAX(0,?-(SELECT COUNT(*) FROM messages held WHERE held.owner_installation_
       now,
       now,
       now,
+      ...bindings,
       p.id,
       limit,
       p.id,
@@ -221,12 +255,13 @@ LIMIT MAX(0,?-(SELECT COUNT(*) FROM messages held WHERE held.owner_installation_
       now,
       now,
       now,
+      ...bindings,
     ),
   ]);
   const results = await c.env.DB.batch([
     c.env.DB.prepare(
-      `SELECT m.* FROM messages m WHERE m.owner_installation_id=? AND m.state IN('assigned','phone_accepted','queued') AND ${ELIGIBLE} ORDER BY CASE m.kind WHEN 'otp' THEN 4 WHEN 'receipt' THEN 3 WHEN 'operation' THEN 2 ELSE 1 END DESC,m.priority DESC,m.created_at,m.message_id LIMIT ?`,
-    ).bind(p.id, now, now, now, now, now, now, limit),
+      `SELECT m.* FROM messages m WHERE m.owner_installation_id=? AND m.state IN('assigned','phone_accepted','queued') AND ${ELIGIBLE}${filter} ORDER BY CASE m.kind WHEN 'otp' THEN 4 WHEN 'receipt' THEN 3 WHEN 'operation' THEN 2 ELSE 1 END DESC,m.priority DESC,m.created_at,m.message_id LIMIT ?`,
+    ).bind(p.id, now, now, now, now, now, now, ...bindings, limit),
     c.env.DB.prepare(
       "SELECT message_id,assignment_version FROM messages WHERE owner_installation_id=? AND cancel_requested=1 AND state IN('assigned','phone_accepted','queued') ORDER BY created_at LIMIT 100",
     ).bind(p.id),
@@ -234,7 +269,7 @@ LIMIT MAX(0,?-(SELECT COUNT(*) FROM messages held WHERE held.owner_installation_
   return c.json({
     server_time: now,
     jobs: (results[0]!.results as unknown as MessageRow[]).map((m) =>
-      job(m, row.sim_slot),
+      job(m, row.sim_slot, c.env.BURIMUNSI_PRODUCT_MODE === "standalone" && m.application_id === c.env.OPENSMS_RECEIPT_APPLICATION_ID),
     ),
     cancellations: results[1]!.results,
     dispatch_permit_until: after(30_000),
@@ -393,13 +428,13 @@ export async function messagePermit(c: Context<AppEnv>) {
   if (!m) throw new ApiError(404, "not_found", "Assigned message not found");
   const reportedParts=c.req.query("parts_total");
   const parts=reportedParts===undefined?m.segments_estimate:integer(Number(reportedParts),"parts_total",1,255);
-  const response = (allowed: boolean, until = now) =>
+  const response = (allowed: boolean, until = now, cancelled = !!m.cancel_requested) =>
     c.json({
       allowed,
       parts_total: parts,
       server_time: now,
       dispatch_permit_until: until,
-      cancel_requested: !!m.cancel_requested,
+      cancel_requested: cancelled,
       assignment_version: m.assignment_version,
     });
   const eligible = await c.env.DB.prepare(
@@ -453,6 +488,14 @@ export async function messagePermit(c: Context<AppEnv>) {
       .first<{ valid_until: string; segments: number }>();
     if (!permit || permit.segments !== parts) return response(false);
     until = permit.valid_until;
+  }
+  if (isAllocation(m)) {
+    const gate = await allocationGate(c, p.id);
+    if (gate) {
+      const decision = await c.env.DB.prepare("SELECT collect_sms.burimunsi_allocation_gate(?,?,?,?,?,?,'permit') AS decision")
+        .bind(...gate.bindings, id, m.assignment_version).first<string>("decision");
+      if (decision !== "allow") return response(false, now, decision === "withdrawn" || !!m.cancel_requested);
+    }
   }
   return response(true, until);
 }

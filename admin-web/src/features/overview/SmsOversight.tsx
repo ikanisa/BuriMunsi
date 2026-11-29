@@ -5,11 +5,22 @@ import {AdminRequestError, type AdminRequest} from '../../api/client';
 import {Link} from 'react-router';
 import {Icon} from '../../ui';
 import {kigaliTime} from './kigaliTime';
-import {parseSmsOversight, type Oversight} from './smsOversightContract';
+import {parseSmsOversight, receiptLabels, type Oversight} from './smsOversightContract';
 
 const SAMPLE_MAX_AGE_MS = 60_000;
 
-export function SmsOversight({request, permissions, authorityKey, preferSmsHealth, refreshGeneration = 0}: {request: AdminRequest; permissions: readonly string[]; authorityKey: string; preferSmsHealth?: boolean; refreshGeneration?: number}) {
+function receiptSummary(queue: NonNullable<Oversight['allocation']>['payer']): string {
+  const counts = (Object.keys(receiptLabels) as (keyof typeof receiptLabels)[])
+    .filter(key => queue.counts[key] > 0).map(key => queue.counts[key]+' '+receiptLabels[key].toLowerCase());
+  if (!counts.length) return 'No receipts recorded';
+  if (queue.unobserved) counts.push(queue.unobserved+' without gateway evidence');
+  if (queue.reasons.carrier_report_overdue) counts.push(queue.reasons.carrier_report_overdue+' carrier reports overdue');
+  const age = queue.oldestOutstandingSeconds;
+  if (age !== null) counts.push('oldest outstanding '+(age < 60 ? age+'s' : age < 3600 ? Math.floor(age/60)+'m' : Math.floor(age/3600)+'h'));
+  return counts.join(' · ');
+}
+
+export function SmsOversight({request, permissions, authorityKey, preferSmsHealth, inInbox = false, refreshGeneration = 0}: {request: AdminRequest; permissions: readonly string[]; authorityKey: string; preferSmsHealth?: boolean; inInbox?: boolean; refreshGeneration?: number}) {
   const allowed = permissions.includes('system_health.read'), suspended = useContext(InteractionSuspendedContext);
   const descriptionId = useId();
   const [revision, setRevision] = useState(0), [now, setNow] = useState(Date.now);
@@ -71,14 +82,24 @@ export function SmsOversight({request, permissions, authorityKey, preferSmsHealt
   }, [allowed, checked]);
 
   if (!allowed) return null;
+  if (inInbox) return <section aria-label="Allocation receipt health"><h3>Receipt delivery</h3>
+    {current?.error ? <p role="status">Receipt delivery counts could not be verified.</p> :
+      !sample ? <p role="status">Checking receipt delivery…</p> :
+      !sample.allocation ? <p role="status">Allocation receipt counts have not been reported.</p> :
+      <><p>Payer · {receiptSummary(sample.allocation.payer)}</p><p>Member · {receiptSummary(sample.allocation.member)}</p>
+        <small>{fresh ? 'Checked' : 'Last check is out of date'} · <time dateTime={sample.checkedAt}>{kigaliTime.format(new Date(sample.checkedAt))} Kigali</time></small></>}
+  </section>;
   let status = 'Checking SMS…';
   if (current?.error) status = 'SMS status could not be verified';
   else if (sample && !fresh) status = 'Last SMS check is out of date';
   else if (sample) {
     const native = sample.native?.counts;
+    const lanes = sample.allocation ? Object.values(sample.allocation) : [];
     if (sample.parsing === 'disabled') status = 'Native SMS processing disabled';
     else if (sample.parsing === 'unknown' || !native) status = 'SMS processing not verified';
     else if (native.blocked || native.unmatched) status = 'Some SMS need attention';
+    else if (lanes.some(lane => lane.counts.unknown || lane.reasons.carrier_report_overdue)) status = 'Some receipt deliveries are unconfirmed';
+    else if (lanes.some(lane => lane.oldestOutstandingSeconds !== null)) status = 'Receipt delivery pending';
     else if (native.pending || native.retrying) status = 'SMS processing pending';
     else status = 'No pending or unresolved SMS at last check';
   }
@@ -86,6 +107,8 @@ export function SmsOversight({request, permissions, authorityKey, preferSmsHealt
     <Icon name="message" />
     <p id={descriptionId}>
       <strong>SMS</strong> <span role="status">{status}</span>
+      {sample?.allocation && <><small>Payer · {receiptSummary(sample.allocation.payer)}</small>
+        <small>Member · {receiptSummary(sample.allocation.member)}</small></>}
       {sample && <small>Checked <time dateTime={sample.checkedAt}>{kigaliTime.format(new Date(sample.checkedAt))} Kigali</time></small>}
     </p>
   </>;

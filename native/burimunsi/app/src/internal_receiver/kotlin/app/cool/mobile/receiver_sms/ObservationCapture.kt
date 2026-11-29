@@ -106,7 +106,8 @@ internal object ObservationCapture {
                     Result.AMBIGUOUS else Result.UNAVAILABLE
             }
             val item=SmsObservation(UUID.randomUUID().toString(),sender,body,mode,complete,
-                Instant.ofEpochMilli(now).toString(),serviceCentreAt,inboxReceivedAt,subscriptionId,stableKey)
+                Instant.ofEpochMilli(now).toString(),serviceCentreAt,inboxReceivedAt,subscriptionId,stableKey,
+                ObservationReceivingSim.scope(app,subscriptionId))
             if(!item.valid(profile,now))return@withObservationOwner Result.UNAVAILABLE
             val journal=ObservationJournal(ObservationStateStore(app))
             val prior=journal.seen(owner,sourceKey,rowId,Values.sha256(body))

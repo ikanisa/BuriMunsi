@@ -12,6 +12,7 @@ internal fun observationBody(observation:SmsObservation):JSONObject {
         .put("rawBody",observation.rawBody).put("sourceMode",observation.sourceMode).put("complete",observation.complete)
         .put("capturedAt",observation.capturedAt).put("serviceCentreAt",observation.serviceCentreAt?:JSONObject.NULL)
         .put("inboxReceivedAt",observation.inboxReceivedAt?:JSONObject.NULL).put("subscriptionId",observation.subscriptionId?:JSONObject.NULL)
+    observation.receivingSimScope?.let{body.put("receivingSimScope",it)}
     observation.sourceKey?.let{body.put("sourceKey",it)}
     return body
 }

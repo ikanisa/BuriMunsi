@@ -15,7 +15,7 @@ function validPartTime(value) {
 
 // The gateway derives phone outcomes from attempt_evidence. Every segment must
 // belong to the same attempt. Only the commitment leaves this transport.
-function reportedAttempts(messageId, state, attempts, parts) {
+function reportedAttempts(messageId, state, attempts, parts, updatedAt) {
   if (!Array.isArray(attempts) || !Array.isArray(parts)) throw safeError();
   const byId = new Map();
   for (const attempt of attempts) {
@@ -34,6 +34,7 @@ function reportedAttempts(messageId, state, attempts, parts) {
     attempt.parts.set(index, {part_index: index, sent_at, delivered_at, delivery_failed_at, delivery_unknown_at});
   }
   const proof = [];
+  let carrierReportOverdue = false;
   for (const id of [...byId.keys()].sort()) {
     const attempt = byId.get(id);
     if (attempt.parts.size !== attempt.parts_total) continue;
@@ -44,12 +45,20 @@ function reportedAttempts(messageId, state, attempts, parts) {
       if (!segments.every(part => part.sent_at !== null)) continue;
       const outstanding = segments.filter(part => part.delivered_at === null);
       if (outstanding.some(part => part.delivery_failed_at !== null)) continue;
-      if (outstanding.some(part => part.delivery_unknown_at !== null) !== (state === 'delivery_unconfirmed')) continue;
+      const unknown = outstanding.some(part => part.delivery_unknown_at !== null);
+      if (state === 'sent' && unknown) continue;
+      if (state === 'delivery_unconfirmed' && !unknown) {
+        // Gateway maintenance can time out a fully sent attempt without a carrier callback.
+        // The last part must actually have been sent at least one day before the state changed.
+        if (!outstanding.length || !updatedAt || !validPartTime(updatedAt) ||
+            segments.some(part => Date.parse(updatedAt) - Date.parse(part.sent_at) < 86_400_000)) continue;
+        carrierReportOverdue = true;
+      }
     }
     proof.push({...attempt, parts: segments});
   }
   if (!proof.length) throw safeError();
-  return proof;
+  return {attempts: proof, carrierReportOverdue};
 }
 
 export function openSmsReceiptConfiguration(env){
@@ -95,10 +104,11 @@ export function createOpenSmsReceiptTransport(configuration,{fetchImpl=(request,
   if(row.payload_digest!==digest)throw safeError();
   const observation=['sent','delivered','delivery_unconfirmed'].includes(row.state)?'observed_sent':
     ['failed','partial','outcome_unknown','cancelled','expired'].includes(row.state)?'uncertain':null;
-  const attempts=observation==='observed_sent'?reportedAttempts(row.message_id,row.state,detail.attempts,detail.parts):null;
+  const proof=observation==='observed_sent'?reportedAttempts(row.message_id,row.state,detail.attempts,detail.parts,row.updated_at):null;
   const evidence=await sha(JSON.stringify({message_id:row.message_id,payload_digest:digest,state:row.state,
-   updated_at:row.updated_at??null,...(attempts?{attempts}:{})}));
-  return {state:row.state,providerAccepted:true,observation,evidenceSha256:evidence};
+   updated_at:row.updated_at??null,...(proof?{attempts:proof.attempts}:{})}));
+  return {state:row.state,providerAccepted:true,observation,evidenceSha256:evidence,
+   ...(proof?.carrierReportOverdue?{carrierReportOverdue:true}:{})};
  }
  async function inspect(message){
   payload(message);

@@ -4440,6 +4440,14 @@
           "minLength": 64,
           "maxLength": 64,
           "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "receivingSimScope": {
+          "type": "string",
+          "enum": [
+            "single",
+            "multiple",
+            "unknown"
+          ]
         }
       },
       "required": [
@@ -5983,6 +5991,14 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "receivingSimScope": {
+          "type": "string",
+          "enum": [
+            "single",
+            "multiple",
+            "unknown"
+          ]
         }
       },
       "required": [
@@ -6245,6 +6261,14 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "receivingSimScope": {
+          "type": "string",
+          "enum": [
+            "single",
+            "multiple",
+            "unknown"
+          ]
         }
       },
       "required": [

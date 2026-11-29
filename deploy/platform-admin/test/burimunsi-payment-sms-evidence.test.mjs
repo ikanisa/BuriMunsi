@@ -76,3 +76,18 @@ test('Payment SMS evidence permission refusal remains private and does not trigg
   assert.deepEqual(await response.json(), result);
   assert.equal(calls, 1);
 });
+
+test('allocation delivery status is an exact private GET in the current BuriMunsi session',async()=>{
+  const statusPath=payment+'/receipt-status';
+  let calls=0;
+  const worker=createAdminWorker({fetchImpl:async upstream=>{
+    calls++;assert.equal(upstream.method,'GET');assert.equal(upstream.headers.get('Cookie'),'__Host-collect_admin=synthetic');
+    assert.equal(upstream.url,vars.SUPABASE_URL+'/functions/v1/admin-api'+statusPath);
+    return Response.json({paymentId,groupId:'synthetic-group',receipts:[]});
+  }});
+  const response=await worker.fetch(request(statusPath),env);
+  assertPrivate(response);assert.equal(response.status,200);
+  for(const method of ['HEAD','POST','PATCH','DELETE'])
+    assert.equal((await worker.fetch(request(statusPath,method,{...headers,Origin:BURIMUNSI_ADMIN_ORIGIN}),env)).status,404);
+  assert.equal((await worker.fetch(request(statusPath+'/content'),env)).status,404);assert.equal(calls,1);
+});

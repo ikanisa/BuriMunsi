@@ -51,15 +51,22 @@ test('SMS health matches the visible aggregates in one guarded batch without sca
   burimunsi_payer_sms:{pending:2,gateway_accepted:3,sent:4,delivered:5,failed:0,unknown:1,suppressed:0}};
  const f=fixture({selects:rows});
  f.account.permissions.push('sms.read');f.actor.permissions.add('sms.read');
- let nativeInstalled=true;
+ const empty={counts:{pending:0,gateway_accepted:0,sent:0,delivered:0,failed:0,unknown:0,suppressed:0,expired:0},
+   reasons:{},unobserved:0,oldest_pending_seconds:null,oldest_outstanding_seconds:null};
+ const allocation={payer:{...empty,counts:{...empty.counts,delivered:1,expired:2},reasons:{receipt_expired:2}},
+   member:{...empty,counts:{...empty.counts,unknown:1},reasons:{gateway_unconfirmed:1},unobserved:1,oldest_outstanding_seconds:400}};
+ let nativeInstalled=true,operations=null;
  f.env.DB.adminReadBatch=async (_context,guard,statements)=>{
   assert.ok(guard.args.includes('system_health.read'));
   f.calls.push(statements);
-  return statements.map(({sql})=>{
+  return statements.map(({sql,args})=>{
    const full=oversightHealthSql.indexOf(sql);
    if(full>=0)return {results:rows[full]};
    if(sql.includes('to_regprocedure'))return {results:[{available:nativeInstalled}]};
-   if(sql.includes('private.burimunsi_admin_sms_operations'))return {results:[{result:null}]};
+   if(sql.includes('private.burimunsi_admin_allocation_sms_health')){
+    assert.deepEqual(args,['fixture-group']);return {results:[{result:allocation}]};
+   }
+   if(sql.includes('private.burimunsi_admin_sms_operations'))return {results:[{result:operations}]};
    if(sql.includes('private.burimunsi_admin_sms_health'))return {results:[{result:native}]};
    assert.match(sql,/FROM assisted_sms_jobs j LEFT JOIN assisted_sms_send_starts/);
    assert.doesNotMatch(sql,/assisted_sms_claims|notification_events|notification_deliveries|admin_email_events|admin_invitation_attempts|momo_processing_jobs/);
@@ -86,6 +93,20 @@ test('SMS health matches the visible aggregates in one guarded batch without sca
  for(const [name,queue] of Object.entries(narrow.queues))for(const [key,value] of Object.entries(queue))assert.deepEqual(value,full.queues[name][key]);
  assert.deepEqual(Object.keys(narrow.queues.assisted_sms).sort(),['automatic_retry','claimed','oldest_queued_seconds','oldest_unobserved_send_seconds','queued','send_started','uncertain']);
 
+ f.env.BURIMUNSI_PRODUCT_MODE='standalone';f.env.BURIMUNSI_COLLECTION_ID='fixture-group';
+ operations={payer:{...native.burimunsi_payer_sms,expired:0},reasons:{historical:4},oldest_pending_seconds:240,
+  cron_active:true,unresolved_dispatches:0,gateway_heartbeat:'not_recorded',gateway_last_seen_at:null,scheduler_enabled:true,
+  last_confirmed_at:null,last_confirmed_sha256:null};
+ const scoped=await f.read('sms-health'),detailed=await f.read('health?evidenceVersion=2');
+ assert.deepEqual(scoped.queues.burimunsi_allocation_sms,allocation);
+ assert.deepEqual(detailed.queues.burimunsi_allocation_sms,allocation);
+ assert.equal(scoped.queues.burimunsi_payer_sms.failed,2);
+ assert.deepEqual(detailed.queues.burimunsi_sms_operations.payer,allocation.payer.counts);
+ assert.deepEqual(detailed.queues.burimunsi_sms_operations.reasons,allocation.payer.reasons);
+ assert.equal(detailed.queues.burimunsi_sms_operations.oldest_pending_seconds,null);
+ allocation.member.oldest_outstanding_seconds=null;
+ await assert.rejects(()=>f.read('sms-health'),{code:'oversight_unavailable'});
+ allocation.member.oldest_outstanding_seconds=400;
  f.actor.permissions.delete('sms.read');f.calls.length=0;
  assert.deepEqual(Object.keys((await f.read('sms-health')).queues),['assisted_sms']);
  assert.deepEqual(f.calls.map(batch=>batch.length),[2]);

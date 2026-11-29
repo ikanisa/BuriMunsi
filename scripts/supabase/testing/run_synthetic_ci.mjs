@@ -25,6 +25,7 @@ const groups = {
     'scripts/supabase/cloud-release/burimunsi-event-driven-jobs.test.mjs',
     'scripts/supabase/cloud-release/burimunsi-gateway-admission.test.mjs',
     'scripts/supabase/cloud-release/burimunsi-gateway-wake.test.mjs',
+    'scripts/supabase/cloud-release/burimunsi-receipt-admin.test.mjs',
     'scripts/supabase/cloud-release/burimunsi-inbox-storage-page.test.mjs',
     'scripts/supabase/cloud-release/burimunsi-member-statement.test.mjs',
     'scripts/supabase/cloud-release/burimunsi-membership-record-number.test.mjs',

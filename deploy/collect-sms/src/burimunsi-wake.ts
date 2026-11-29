@@ -14,8 +14,12 @@ export async function burimunsiWakeChannel(c: Context<AppEnv>) {
   if (!key && env.SUPABASE_PUBLISHABLE_KEYS) {
     try { key = JSON.parse(env.SUPABASE_PUBLISHABLE_KEYS).default; } catch { /* Missing capability. */ }
   }
+  const allocationMode = env.BURIMUNSI_ALLOCATION_SMS_ENABLED === "true" &&
+    env.BURIMUNSI_PAYMENT_SMS_ENABLED === "false" && group === env.BURIMUNSI_COLLECTION_ID;
+  const legacyMode = env.BURIMUNSI_PAYMENT_SMS_ENABLED === "true" &&
+    (env.BURIMUNSI_ALLOCATION_SMS_ENABLED === undefined || env.BURIMUNSI_ALLOCATION_SMS_ENABLED === "false");
   if (env.SUPABASE_URL !== MANAGED_SUPABASE_ORIGIN || env.BURIMUNSI_PRODUCT_MODE !== "standalone" ||
-      env.BURIMUNSI_PAYMENT_SMS_ENABLED !== "true" || env.DISPATCH_PAUSED !== "false" ||
+      !(allocationMode || legacyMode) || env.DISPATCH_PAUSED !== "false" ||
       !group || !application || !handset.allowedKinds.includes("receipt") ||
       typeof key !== "string" || !/^sb_publishable_[A-Za-z0-9_-]{10,300}$/.test(key)) {
     throw new ApiError(404, "wake_unavailable", "Device wake is unavailable");

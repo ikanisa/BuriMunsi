@@ -203,12 +203,45 @@ function sourceStatements(body){
  let start=0;for(const m of body.matchAll(separator)){parts.push({start,end:m.index,text:body.slice(start,m.index)});start=m.index+m[0].length;}
  parts.push({start,end:body.length,text:body.slice(start)});return parts;
 }
-function otherStatementsSupported(body,principalAt,profile){
+// Only an independently labelled, complete statement can identify the addressed
+// wallet. A payer, recipient, support line or number in a free-text note cannot.
+const WALLET_LABEL=/^(?:your (?:wallet|account)(?: number)?|votre (?:portefeuille|compte)(?: mobile)?|konti yawe)\s*[:=]\s*/iu;
+const CREDIT_WALLET_LABEL=/^(?:receiving|credited) wallet(?: number)?\s*[:=]\s*/iu;
+const DEBIT_WALLET_LABEL=/^debited wallet(?: number)?\s*[:=]\s*/iu;
+function walletLabel(text,credit){
+ return WALLET_LABEL.exec(text)??(credit?CREDIT_WALLET_LABEL:DEBIT_WALLET_LABEL).exec(text);
+}
+const SUPPORT_PHONE=/^(?:support|customer (?:care|service))\s*[:=]\s*(?:\+?250|00250|0)7[2389]\d{7}$/iu;
+const WALLET_VALUE=/^(?:(?:\+?250|00250|0)7[2389]\d{7}|[0-9]{4,8})$/u;
+const USER_TEXT=/(?<![\p{L}\p{N}_])(?:note|memo|message|motif|comment|payment reference)\s*[:=]/iu;
+export function sourceWalletEvidence(body,value,profile,facts){
+ if(USER_TEXT.test(body))return {wallet:null,walletAmbiguous:false};
+ const credit=facts.event_kind==='incoming_receipt';
+ if(!credit&&facts.event_kind!=='outgoing')return {wallet:null,walletAmbiguous:false};
+ const values=new Set();
+ for(const part of sourceStatements(body)){
+  const text=part.text.trim(),label=walletLabel(text,credit);
+  if(label)values.add(text.slice(label[0].length));
+ }
+ if(!values.size)return {wallet:null,walletAmbiguous:false};
+ if(values.size!==1)return {wallet:null,walletAmbiguous:true};
+ const [wallet]=values;
+ if(!WALLET_VALUE.test(wallet))return {wallet:null,walletAmbiguous:false};
+ // A label copied beside a different movement is not proof for this payment.
+ // Check the sole principal statement independently of the model's payer guess.
+ const quotes=quotePositions(body,value.evidence.principal);
+ const principal=quotes.length===1&&sourceStatements(body).find(s=>s.start<=quotes[0].at&&quotes[0].end<=s.end);
+ const amounts=principal?monetaryTokens(principal.text,profile):[];
+ const belongs=amounts.length===1&&amounts[0].value===facts.amount_minor&&
+  otherStatementsSupported(body,quotes[0].at,profile,true,credit);
+ return belongs?{wallet,walletAmbiguous:false}:{wallet:null,walletAmbiguous:true};
+}
+function otherStatementsSupported(body,principalAt,profile,receiptRoles,credit=true){
  const seen=new Set();
  for(const part of sourceStatements(body)){
   const text=part.text.trim();if(!text)continue;
   const amounts=monetaryTokens(text,profile);
-  if(CONTRADICTS_CREDIT.test(text))return false;
+  if(credit&&CONTRADICTS_CREDIT.test(text))return false;
   if(principalAt>=part.start&&principalAt<part.end){
    if(/\b(?:but|however|instead|except|although|yet|and|also|while)\b/iu.test(text))return false;
    continue;
@@ -220,7 +253,10 @@ function otherStatementsSupported(body,principalAt,profile){
     if(seen.has(role))return false;seen.add(role);continue;
    }
   }
-  const role=META_REFERENCE.test(text)?'reference':META_DATE.test(text)?'date':null;
+  const addressed=receiptRoles&&walletLabel(text,credit);
+  const role=META_REFERENCE.test(text)?'reference':META_DATE.test(text)?'date':
+   addressed&&WALLET_VALUE.test(text.slice(addressed[0].length))?'wallet':
+   receiptRoles&&SUPPORT_PHONE.test(text)?'support':null;
   if(role){if(seen.has(role))return false;seen.add(role);continue;}
   return false;
  }
@@ -235,15 +271,16 @@ function conflictingOutgoing(body,profile){
  }
  return false;
 }
-function supportedReceiptClause(body,value,token,verifiedDate){
+function supportedReceiptClause(body,value,token,verifiedDate,receiptRoles){
  const statement=sourceStatements(body).find(part=>token.at>=part.start&&token.at<part.end);
  if(!statement||token.end>statement.end)return false;
  const lead=body.slice(statement.start,token.at).trim(),tail=body.slice(token.end,statement.end).trim();
  const form=RECEIPT_CLAUSES.find(item=>item.lead.test(lead));if(!form)return false;
  const connection=form.connector.exec(tail);if(!connection)return false;
  const name=value.payer_name_raw,id=value.payer_identifier_raw;
- if(typeof name!=='string'||!RECEIPT_PARTY_NAME.test(name)||name!==name.trim()||
-  id!==null&&(typeof id!=='string'||!RECEIPT_PARTY_ID.test(id)||id!==id.trim()))return false;
+ const named=typeof name==='string'&&RECEIPT_PARTY_NAME.test(name)&&name===name.trim();
+ const phoneOnly=receiptRoles&&name===null&&typeof id==='string';
+ if(!named&&!phoneOnly||id!==null&&(typeof id!=='string'||!RECEIPT_PARTY_ID.test(id)||id!==id.trim()))return false;
  const remainder=tail.slice(connection[0].length);
  // The carrier may put the independently parsed event time in this sentence.
  // Only the complete, source-quoted timestamp may follow the complete party.
@@ -251,14 +288,15 @@ function supportedReceiptClause(body,value,token,verifiedDate){
  const withDate=dateSuffix&&remainder.endsWith(dateSuffix)&&META_DATE.test(dateSuffix)&&
   typeof value.evidence.transaction_datetime==='string'&&value.evidence.transaction_datetime.includes(verifiedDate);
  const party=withDate?remainder.slice(0,-dateSuffix.length):remainder;
- if(id===null?party!==name:party!==`${name} ${id}`&&party!==`${name} (${id})`)return false;
+ const partyForms=name===null?[id,`(${id})`]:id===null?[name]:[`${name} ${id}`,`${name} (${id})`];
+ if(!partyForms.includes(party))return false;
  const phrase=connection[0]+party,phraseAt=body.indexOf(phrase,token.end);
  if(phraseAt<token.end||phraseAt+phrase.length>statement.end)return false;
  // The quoted payer must cover the complete source party, so an initial model
  // fragment cannot stand in for an omitted qualifier after a name/number.
  return quotePositions(body,value.evidence.payer).some(span=>span.at<=phraseAt&&span.end>=phraseAt+phrase.length);
 }
-function supportedIncomingSource(body,value,profile,verifiedDate){
+function supportedIncomingSource(body,value,profile,verifiedDate,receiptRoles){
  const raw=value.principal_amount_raw,quote=value.evidence.principal,direction=value.evidence.incoming_success;
  const amount=quotedMinor(raw,profile);
  if(amount===null||amount<=0||!present(body,quote)||!present(body,direction)||conflictingOutgoing(body,profile))return false;
@@ -267,13 +305,13 @@ function supportedIncomingSource(body,value,profile,verifiedDate){
    const at=principal.at+i;if(!exactTokenAt(quote,i,raw)||!exactTokenAt(body,at,raw))continue;
    const clause=clauseAt(body,at),before=body.slice(clause.start,at);
    const match=INCOMING_SOURCE_PREFIX.exec(before);if(!match||NON_CREDIT_CONTEXT.test(before.slice(before.indexOf(match.groups.cue)+match.groups.cue.length)))continue;
-   if(!otherStatementsSupported(body,at,profile))continue;
+   if(!otherStatementsSupported(body,at,profile,receiptRoles))continue;
    // A second unlabelled amount may be a separate transaction or an
    // adversarial quote in another language. Do not guess which event the AI
    // meant. Only standalone labeled fee/balance fields are ancillary.
    const sourceAmounts=monetaryTokens(body,profile);
    const current=sourceAmounts.find(token=>token.at<=at&&token.end>=at+raw.length&&token.value===amount);
-   if(!current||!supportedReceiptClause(body,value,current,verifiedDate))continue;
+   if(!current||!supportedReceiptClause(body,value,current,verifiedDate,receiptRoles))continue;
    if(sourceAmounts.some(token=>{
     if(token.at===current.at&&token.end===current.end)return false;
     const other=clauseAt(body,token.at),before=body.slice(other.start,token.at),after=body.slice(token.end,other.end);
@@ -293,10 +331,10 @@ function supportedIncomingSource(body,value,profile,verifiedDate){
 
 // A supported receipt must retain both complete payer spans before and after
 // removal of unrelated safety advice. This layer supplies evidence only.
-export function proveIncomingSource(body, original, value, profile, verifiedDate) {
+export function proveIncomingSource(body, original, value, profile, verifiedDate, receiptRoles=false) {
   const {payer_name_raw: name, payer_identifier_raw: id, principal_amount_raw: amount} = value;
   const quote = value.evidence.payer;
-  return supportedIncomingSource(body, value, profile, verifiedDate) &&
+  return supportedIncomingSource(body, value, profile, verifiedDate, receiptRoles) &&
     sourceBoundPayerIdentifier(body, quote, id) && sourceBoundPayerIdentifier(original, quote, id) &&
-    sourceBoundPayerName(body, quote, name, id, amount) && sourceBoundPayerName(original, quote, name, id, amount);
+    (receiptRoles&&name===null || sourceBoundPayerName(body, quote, name, id, amount) && sourceBoundPayerName(original, quote, name, id, amount));
 }

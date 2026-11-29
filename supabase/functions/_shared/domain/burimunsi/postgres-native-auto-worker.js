@@ -10,7 +10,7 @@ import {canonicalJson,requireId,requireRequestId,sha256} from './values.js';
 import {PostgresNativeAuthority} from './postgres-authority.js';
 import {PostgresPostingCustody} from './postgres-posting-custody.js';
 import {PostgresStorageWitnesses} from './postgres-storage-witnesses.js';
-import {NATIVE_AUTO_SCHEMA_VERSION,prepareNativeAutoExtraction,validateNativeAutoExtraction} from './native-auto-parser.js';
+import {NATIVE_AUTO_SCHEMA_VERSION,nativeReceiptSourceProof,prepareNativeAutoExtraction,validateNativeAutoExtraction} from './native-auto-parser.js';
 import {nativeSmsEventAliases} from './native-sms-event-identity.js';
 import {readRawSmsEnvelope} from './postgres-raw-sms.js';
 
@@ -152,11 +152,17 @@ export class PostgresNativeAutoWorker {
    if(extracted.kind!=='parsed')return await retry('invalid_output');
    const eventIdentity=await nativeSmsEventAliases(source,record.bodySha256);
    const attempt=crypto.randomUUID();
+   const receiptProof=this.env.BURIMUNSI_PRODUCT_MODE==='standalone'
+    ?nativeReceiptSourceProof(source,account,output,extracted):null;
    const done=await this.authority.write(async tx=>{
     await this.verify(tx,sourceId,initial,binding);
     const identity=await tx.unsafe('SELECT private.burimunsi_auto_event_bind($1,$2::uuid,$3,$4::jsonb) AS result',
      [sourceId,lease,record.fingerprint,eventIdentity]);
     check(identity.length===1&&identity[0].result===true,'native_auto_source_changed',409);
+    // Both the immutable source witness and its canonical payment commit in this
+    // transaction. The provider response stays verbatim for audit and replay.
+    if(receiptProof)await tx.unsafe("SELECT set_config('burimunsi.receipt_source_proof',$1,true)",
+     [JSON.stringify({...receiptProof,sourceId,attempt,bodySha256:record.bodySha256})]);
     const rows=await tx.unsafe('SELECT private.burimunsi_auto_finish($1,$2::uuid,$3,$4,$5::uuid,$6,$7::jsonb,$8::jsonb) AS result',
      [...values,attempt,this.env.MOMO_AI_MODEL,extracted.normalizedOutput??output,extracted.facts]);
     const result=rows[0]?.result;

@@ -6,11 +6,21 @@ export const payerLabels = {pending: 'Pending', gateway_accepted: 'Gateway accep
 export const reasonLabels = {historical: 'Historical receipt', preferences_disabled: 'Payer opted out', unverified_destination: 'Payer number unverified',
   reversed: 'Credit reversed', ineligible: 'Payment or recipient ineligible', authority_changed: 'Recipient authority changed', before_activation: 'Before activation',
   prior_posting: 'Prior posting', window_elapsed: 'Send window elapsed', claim_suppressed: 'Send withheld', gateway_failed: 'Gateway failed',
-  gateway_expired: 'Gateway expired', gateway_cancelled: 'Gateway cancelled', gateway_unconfirmed: 'Gateway outcome unconfirmed'} as const;
+  gateway_expired: 'Gateway expired', gateway_cancelled: 'Gateway cancelled', gateway_unconfirmed: 'Gateway outcome unconfirmed',
+  member_authority_changed: 'Member receipt consent or contact changed', receipt_expired: 'Receipt send window elapsed',
+  payment_evidence_conflict: 'Conflicting payment evidence', carrier_report_overdue: 'Carrier delivery report overdue'} as const;
 export const receiptLabels = {...payerLabels, expired: 'Expired'} as const;
 type CountKey = keyof typeof assistedLabels;
 type NativeCountKey = keyof typeof nativeLabels;
 type PayerCountKey = keyof typeof payerLabels;
+type Reasons = Partial<Record<keyof typeof reasonLabels, number>>;
+interface ReceiptQueue {
+  counts: Record<keyof typeof receiptLabels, number>;
+  reasons: Reasons;
+  unobserved: number;
+  oldestOutstandingSeconds: number | null;
+  oldestPendingSeconds: number | null;
+}
 export interface Oversight {
   checkedAt: string;
   counts: Record<CountKey, number>;
@@ -18,6 +28,7 @@ export interface Oversight {
   oldestUnobservedSendSeconds?: number | null;
   native: {counts: Record<NativeCountKey, number>; oldestPendingSeconds: number | null} | null;
   payer: Record<PayerCountKey, number> | null;
+  allocation: {payer: ReceiptQueue; member: ReceiptQueue} | null;
   operations: {payer: Record<keyof typeof receiptLabels, number>; reasons: Partial<Record<keyof typeof reasonLabels, number>>; oldest: number | null;
     cronActive: boolean; cronIntervalSeconds: 1 | 60 | null; unresolvedDispatches: number; gatewayHeartbeat: 'not_recorded' | 'recent' | 'stale'; schedulerEnabled: boolean; lastConfirmedAt: string | null; lastConfirmedDigest: string | null; gatewayLastSeenAt: string | null} | null;
   managed: string;
@@ -54,6 +65,34 @@ function parsePayerQueue(value: unknown): Oversight['payer'] {
   return parseCounts(value, keys);
 }
 
+function parseReasons(value: unknown): Reasons {
+  if (!isObject(value)) return invalid();
+  const reasons: Reasons = {};
+  for (const [key, n] of Object.entries(value)) {
+    if (!Object.hasOwn(reasonLabels, key) || !isSafeCount(n)) return invalid();
+    reasons[key as keyof typeof reasonLabels] = n;
+  }
+  return reasons;
+}
+
+function parseAllocationQueue(value: unknown): ReceiptQueue {
+  const keys = Object.keys(receiptLabels) as (keyof typeof receiptLabels)[];
+  if (!isObject(value) || Object.keys(value).length !== 5 || !isObject(value.counts) ||
+      Object.keys(value.counts).length !== keys.length || !isSafeCount(value.unobserved)) return invalid();
+  const counts = parseCounts(value.counts, keys), reasons = parseReasons(value.reasons);
+  const outstanding = counts.pending + counts.unknown + counts.sent + counts.gateway_accepted;
+  const oldestOutstandingSeconds = age(value.oldest_outstanding_seconds), oldestPendingSeconds = age(value.oldest_pending_seconds);
+  if (value.unobserved > outstanding || (outstanding === 0) !== (oldestOutstandingSeconds === null) ||
+      (counts.pending === 0) !== (oldestPendingSeconds === null)) return invalid();
+  return {counts, reasons, unobserved: value.unobserved, oldestOutstandingSeconds, oldestPendingSeconds};
+}
+
+function parseAllocation(value: unknown): Oversight['allocation'] {
+  if (value === undefined) return null;
+  if (!isObject(value) || Object.keys(value).length !== 2) return invalid();
+  return {payer: parseAllocationQueue(value.payer), member: parseAllocationQueue(value.member)};
+}
+
 function parseOperations(value: unknown): Oversight['operations'] {
   if (value === undefined) return null;
   const timestamp = (v: unknown): string | null => v === null || typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v ? v : invalid();
@@ -64,11 +103,7 @@ function parseOperations(value: unknown): Oversight['operations'] {
       !isObject(value.reasons) || typeof value.scheduler_enabled !== 'boolean' ||
       !(value.last_confirmed_sha256 === null || typeof value.last_confirmed_sha256 === 'string' && /^[a-f0-9]{64}$/.test(value.last_confirmed_sha256)) ||
       (value.last_confirmed_at === null) !== (value.last_confirmed_sha256 === null)) return invalid();
-  const reasons: Partial<Record<keyof typeof reasonLabels, number>> = {};
-  for (const [key, n] of Object.entries(value.reasons)) {
-    if (!Object.hasOwn(reasonLabels, key) || !isSafeCount(n)) return invalid();
-    reasons[key as keyof typeof reasonLabels] = n;
-  }
+  const reasons = parseReasons(value.reasons);
   return {payer: parseCounts(value.payer, Object.keys(receiptLabels) as (keyof typeof receiptLabels)[]), reasons, oldest: age(value.oldest_pending_seconds),
     schedulerEnabled: value.scheduler_enabled, cronActive: value.cron_active, cronIntervalSeconds: value.cron_interval_seconds ?? null, unresolvedDispatches: value.unresolved_dispatches, gatewayHeartbeat: value.gateway_heartbeat, lastConfirmedAt: timestamp(value.last_confirmed_at), lastConfirmedDigest: value.last_confirmed_sha256,
     gatewayLastSeenAt: timestamp(value.gateway_last_seen_at)};
@@ -92,7 +127,7 @@ export function parseSmsOversight(value: unknown, scope: 'admin_operational_heal
     return result;
   }
   return {
-    checkedAt: value.checked_at, counts, operations,
+    checkedAt: value.checked_at, counts, operations, allocation: parseAllocation(value.queues.burimunsi_allocation_sms),
     oldestQueuedSeconds: sms.oldest_queued_seconds === undefined ? undefined : age(sms.oldest_queued_seconds),
     oldestUnobservedSendSeconds: sms.oldest_unobserved_send_seconds === undefined ? undefined : age(sms.oldest_unobserved_send_seconds),
     native: parseNativeQueue(value.queues.burimunsi_sms), payer: parsePayerQueue(value.queues.burimunsi_payer_sms), managed: setting('momo_processing', ['enabled', 'paused']),

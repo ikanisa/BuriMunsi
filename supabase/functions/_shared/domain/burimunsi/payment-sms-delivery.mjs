@@ -24,6 +24,7 @@ const allocationCommands = {
   resume: 'SELECT private.burimunsi_claim_allocation_sms($1::text,$2::timestamptz,$3::text,$4::uuid,true) AS result',
   prepare: 'SELECT private.burimunsi_prepare_allocation_sms($1::text,$2::uuid,$3::uuid,$4::text) AS result',
   prepareMember: 'SELECT private.burimunsi_prepare_member_allocation_sms($1::text,$2::uuid,$3::uuid,$4::text) AS result',
+  prepareBalance: 'SELECT private.burimunsi_prepare_member_allocation_sms_v3($1::text,$2::uuid,$3::uuid,$4::text,$5::text) AS result',
   finish: 'SELECT private.burimunsi_finish_allocation_sms($1::text,$2::uuid,$3::uuid,$4::text,$5::text,$6::text) AS result',
 };
 
@@ -63,8 +64,8 @@ async function runClaim(job, runtime, command, work, transport) {
     typeof job.message_id === 'string' && job.message_id === config.applicationId + ':' + job.idempotency_key &&
     typeof job.idempotency_key === 'string' && /^[A-Za-z0-9:._-]{1,128}$/.test(job.idempotency_key));
   const identity = [group, job.attempt_id, job.claim_token];
-  const save = async (status, providerState = null, evidence = null) => {
-    check(await command(commands.finish, [...identity, status, providerState, evidence]) === true);
+  const save = async (status, providerState = null, evidence = null, databaseStatus = status) => {
+    check(await command(commands.finish, [...identity, databaseStatus, providerState, evidence]) === true);
     return { outcome: status, ...(providerState ? { gateway_state: providerState } : {}) };
   };
   const to = job.destination;
@@ -72,7 +73,7 @@ async function runClaim(job, runtime, command, work, transport) {
   try {
     check(sha256.test(job.destination_sha256 ?? ''));
     if (job.phase === 'send') check(/^\+2507[2389][0-9]{7}$/.test(to ?? '') && await digest(to) === job.destination_sha256);
-    text = runtime.allocation ? renderAllocationSms(job) : renderPaymentSms({ amount: job.amount_rwf, memberBalance: job.member_balance_rwf,
+    text = runtime.allocation ? renderAllocationSms({...job, receipt_template_version: job.receipt_template_version ?? 1}) : renderPaymentSms({ amount: job.amount_rwf, memberBalance: job.member_balance_rwf,
       recordedAt: job.posted_at, reference: job.posted_reference });
     bodyHash = await digest(text);
     check(typeof job.not_after === 'string' && Number.isFinite(Date.parse(job.not_after)));
@@ -80,15 +81,25 @@ async function runClaim(job, runtime, command, work, transport) {
   } catch {
     return save(job.phase === 'send' ? 'suppressed' : 'unknown');
   }
-  const payload = { messageId: job.message_id, text, notAfter: job.not_after };
   if (job.phase === 'send') {
     // A durable, one-use transition rechecks contact, payment and preferences.
     // No external request follows a refusal or an uncertain database result.
-    const prepare = runtime.allocation && (job.member_balance_rwf != null || job.preference_link != null) ? commands.prepareMember : commands.prepare;
-    const prepared = await command(prepare, [...identity, bodyHash]);
-    check(['prepared', 'suppressed', 'held'].includes(prepared));
-    if (prepared !== 'prepared') return { outcome: prepared };
+    let prepared;
+    if (runtime.allocation && job.member_balance_rwf != null && job.receipt_template_version === 2) {
+      const payerText = renderAllocationSms({...job, member_balance_rwf: null, preference_link: null});
+      prepared = await command(commands.prepareBalance, [...identity, bodyHash, await digest(payerText)]);
+      if (prepared === 'prepared_payer') {
+        text = payerText;
+        prepared = 'prepared';
+      }
+    } else {
+      const prepare = runtime.allocation && (job.member_balance_rwf != null || job.preference_link != null) ? commands.prepareMember : commands.prepare;
+      prepared = await command(prepare, [...identity, bodyHash]);
+    }
+    if (prepared === 'held' || prepared === 'suppressed') return { outcome: prepared };
+    check(prepared === 'prepared');
   }
+  const payload = { messageId: job.message_id, text, notAfter: job.not_after };
   let result;
   try {
     result = job.phase === 'send'
@@ -102,7 +113,9 @@ async function runClaim(job, runtime, command, work, transport) {
   if (result?.providerAccepted !== true || !states.has(result.state) || !sha256.test(result.evidenceSha256 ?? '')) {
     return save('unknown');
   }
-  return save('accepted', result.state, result.evidenceSha256);
+  const databaseStatus = runtime.allocation && result.state === 'delivery_unconfirmed' && result.carrierReportOverdue === true
+    ? 'carrier_report_overdue' : 'accepted';
+  return save('accepted', result.state, result.evidenceSha256, databaseStatus);
 }
 
 async function drain(env, { makeTransport = createOpenSmsReceiptTransport } = {}, allocation) {

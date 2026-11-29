@@ -38,6 +38,7 @@ const assistedSmsAgeSql=`min(CASE WHEN j.state='queued' THEN unixepoch(j.created
   min(CASE WHEN j.state IN('send_started','uncertain') THEN s.started_seconds END) AS oldest_unobserved_send_at`;
 const assistedSmsSourceSql='FROM assisted_sms_jobs j LEFT JOIN assisted_sms_send_starts s ON s.job_id=j.id';
 const nativeSmsHealthSql='SELECT private.burimunsi_admin_sms_health() AS result';
+const allocationSmsHealthSql='SELECT private.burimunsi_admin_allocation_sms_health(?) AS result';
 export const oversightHealthSql=Object.freeze([
  healthClockSql,
  `SELECT
@@ -119,6 +120,21 @@ function nativeSmsCounters(row){
  return {burimunsi_sms:smsCounters(row.burimunsi_sms,nativeQueueKeys,true),
   burimunsi_payer_sms:smsCounters(row.burimunsi_payer_sms,payerQueueKeys)};
 }
+function allocationSmsCounters(row){
+ if(!row||Object.keys(row).sort().join(',')!=='member,payer')unavailable();
+ for(const lane of [row.payer,row.member]){
+  if(!lane||Object.keys(lane).sort().join(',')!=='counts,oldest_outstanding_seconds,oldest_pending_seconds,reasons,unobserved'||
+    !lane.reasons||typeof lane.reasons!=='object'||Array.isArray(lane.reasons)||
+    !Object.entries(lane.reasons).every(([reason,n])=>payerReasons.has(reason)&&nonnegative(n))||!nonnegative(lane.unobserved))unavailable();
+  const counts=smsCounters(lane.counts,[...payerStates]);
+  const outstanding=counts.pending+counts.gateway_accepted+counts.sent+counts.unknown;
+  if(lane.unobserved>outstanding||!(outstanding===0?lane.oldest_outstanding_seconds===null:nonnegative(lane.oldest_outstanding_seconds))||
+    !(counts.pending===0?lane.oldest_pending_seconds===null:nonnegative(lane.oldest_pending_seconds)))unavailable();
+ }
+ // Keep the older seven-status field usable by clients that predate expired notices.
+ const {expired,...payer}=row.payer.counts;
+ return {burimunsi_allocation_sms:row,burimunsi_payer_sms:{...payer,failed:payer.failed+expired}};
+}
 function healthRows(result,count){
  if(!Array.isArray(result)||result.length!==count||result.some(item=>!Array.isArray(item?.results)||item.results.length!==1))unavailable();
  return result.map(item=>item.results[0]);
@@ -134,18 +150,21 @@ function smsConfiguration(env){
 async function smsHealth(env,account,actor){
  const scoped=accountReadDatabase(env,account,'system_health.read');
  const native=canReadNativeSms(env,account,actor);
- const statements=[healthClockSql,`SELECT ${assistedSmsCountSql}, ${assistedSmsAgeSql} ${assistedSmsSourceSql}`];
+ const allocation=native&&env.BURIMUNSI_PRODUCT_MODE==='standalone';
+ const statements=[healthClockSql,`SELECT ${assistedSmsCountSql}, ${assistedSmsAgeSql} ${assistedSmsSourceSql}`].map(sql=>scoped.DB.prepare(sql));
  // The standalone deployment already includes the native health projection.
  // Its SQL verifies the current SMS grant and approved collection itself.
- if(native)statements.push(nativeSmsHealthSql);
+ if(native)statements.push(scoped.DB.prepare(nativeSmsHealthSql));
+ if(allocation)statements.push(scoped.DB.prepare(allocationSmsHealthSql).bind(env.BURIMUNSI_COLLECTION_ID));
  let result;
- try{result=await scoped.DB.batch(statements.map(sql=>scoped.DB.prepare(sql)));}
+ try{result=await scoped.DB.batch(statements);}
  catch(error){if(error instanceof ApiError)throw error;unavailable();}
- const [clock,sms,nativeSample]=healthRows(result,statements.length),at=clock.observed_seconds;
+ const [clock,sms,nativeSample,allocationSample]=healthRows(result,statements.length),at=clock.observed_seconds;
  return {contract_version:1,scope:'admin_sms_health',checked_at:sampleTime(at),
   metrics_scope:'all_retained_rows',worker_heartbeat:'not_recorded',external_services_checked:false,
   configuration:smsConfiguration(env),queues:{
    ...(native?nativeSmsCounters(nativeSample.result):{}),
+   ...(allocation?allocationSmsCounters(allocationSample.result):{}),
    assisted_sms:{...metrics(sms,assistedSmsCounts,assistedSmsTimes,at),automatic_retry:false},
   }};
 }
@@ -165,6 +184,7 @@ function operationalSmsHealth(row){
 async function health(env,account,actor,includeEvidence){
  const scoped=accountReadDatabase(env,account,'system_health.read');
  const canReadSms=canReadNativeSms(env,account,actor),withOperations=canReadSms&&includeEvidence;
+ const allocation=canReadSms&&env.BURIMUNSI_PRODUCT_MODE==='standalone';
  let rows,withCounters=false;
  try{
   if(canReadSms){
@@ -176,12 +196,15 @@ async function health(env,account,actor,includeEvidence){
   }
   const statements=oversightHealthSql.map(sql=>scoped.DB.prepare(sql));
   if(withCounters)statements.push(scoped.DB.prepare(nativeSmsHealthSql));
+  if(allocation)statements.push(scoped.DB.prepare(allocationSmsHealthSql).bind(env.BURIMUNSI_COLLECTION_ID));
   if(withOperations)statements.push(scoped.DB.prepare('SELECT private.burimunsi_admin_sms_operations() AS result'));
   rows=healthRows(await scoped.DB.batch(statements),statements.length);
  }catch(error){if(error instanceof ApiError)throw error;unavailable();}
  const [clock,momo,sms,notifications,email,invitations,delivery]=rows,at=clock.observed_seconds;
  const nativeSms=withCounters?nativeSmsCounters(rows[oversightHealthSql.length]?.result):{};
+ const allocationSms=allocation?allocationSmsCounters(rows[oversightHealthSql.length+Number(withCounters)].result):{};
  const operations=withOperations?operationalSmsHealth(rows.at(-1)?.result):null;
+ const payer=allocationSms.burimunsi_allocation_sms?.payer;
  return {contract_version:1,scope:'admin_operational_health',database:'available',
   storage_binding:env.PRIVATE_MEDIA?'configured':'missing',
   source_revision:/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(env.BUILD_SOURCE_ID??'')?env.BUILD_SOURCE_ID:'unknown',
@@ -191,7 +214,8 @@ async function health(env,account,actor,includeEvidence){
    transactional_email:typeof env.AUTH_EMAIL?.send==='function'?'configured':'missing'},
   metrics_scope:'all_retained_rows',worker_heartbeat:operations?.last_confirmed_at?'confirmed_dispatch':'not_recorded',
   queues:{
-   ...nativeSms,...(operations?{burimunsi_sms_operations:operations}:{}),
+   ...nativeSms,...allocationSms,...(operations?{burimunsi_sms_operations:payer?
+    {...operations,payer:payer.counts,reasons:payer.reasons,oldest_pending_seconds:payer.oldest_pending_seconds}:operations}:{}),
    momo:metrics(momo,['pending','retry','processing','expired_lease','needs_review','source_unresolved','attempt_exhausted','records_with_error'],{oldest_due_at:'oldest_due_seconds',last_changed_at:'last_changed_at'},at),
    assisted_sms:{...metrics(sms,['queued','claimed','expired_claim','send_started','observed_sent','failed_no_send','uncertain'],{...assistedSmsTimes,last_created_at:'last_created_at'},at),automatic_retry:false},
    notifications:{...metrics(notifications,['pending','sent','failed','read'],{oldest_pending_at:'oldest_pending_seconds',last_created_at:'last_created_at'},at),semantics:'persisted_in_app_events'},

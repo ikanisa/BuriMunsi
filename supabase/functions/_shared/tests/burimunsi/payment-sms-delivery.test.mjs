@@ -75,9 +75,11 @@ async function run({ job = row, prepare = 'prepared', lost = false, config = {},
   }
 }
 
-test('standalone receipt renders signed statement decimals exactly at the Kigali allocation time', () => {
+test('member receipt uses the chosen wording and exact signed decimals and the archived version remains reproducible', () => {
   const row = {amount_rwf: 1000, member_balance_rwf: '-900719925474099312345', recorded_at: point, reference};
-  assert.match(renderAllocationSms(row), /2026-11-19 00:05 CAT: -900,719,925,474,099,312,345 RWF/);
+  assert.equal(renderAllocationSms(row),'BuriMunsi: Twakiriye ubwizigame bwawe bwa 1,000. Balance: -900,719,925,474,099,312,345.');
+  assert.equal(renderAllocationSms({...row,member_balance_rwf:'0'}),'BuriMunsi: Twakiriye ubwizigame bwawe bwa 1,000. Balance: 0.');
+  assert.match(renderAllocationSms({...row,receipt_template_version:1}), /2026-11-19 00:05 CAT: -900,719,925,474,099,312,345 RWF/);
   assert.throws(() => renderAllocationSms({...row, member_balance_rwf: 1000}));
   assert.throws(() => renderAllocationSms({...row, member_balance_rwf: '0001'}));
   assert.equal(renderAllocationSms({amount_rwf: 1000}), 'BuriMunsi: Twakiriye ubwishyu bwa 1,000 RWF.');
@@ -190,8 +192,8 @@ test('OpenSMS commits complete per-attempt evidence and preserves documented int
   const transport=createOpenSmsReceiptTransport({origin:available.OPENSMS_RECEIPT_BASE_URL,applicationId:scope,token:'synthetic'},{
     fetchImpl:async()=>Response.json(detail)});
   const original={messageId:row.message_id,to,text,notAfter:row.not_after};
-  const observe=async(state,attempts,parts)=>{
-    detail=gatewayDetail(state,attempts,parts);return transport.inspect(original);
+  const observe=async(state,attempts,parts,updatedAt=point)=>{
+    detail=gatewayDetail(state,attempts,parts);detail.message.updated_at=updatedAt;return transport.inspect(original);
   };
   const d=(id,n)=>part(id,n,{delivered_at:point});
   const both=[attempt('A',2),attempt('B',2)];
@@ -223,6 +225,17 @@ test('OpenSMS commits complete per-attempt evidence and preserves documented int
   await assert.rejects(observe('sent',both,[part('A',0),failed]),/opensms_receipt_unconfirmed/);
   assert.equal((await observe('delivery_unconfirmed',both,[part('A',0),uncertain])).state,'delivery_unconfirmed');
   await assert.rejects(observe('delivery_unconfirmed',both,[part('A',0),part('A',1)]),/opensms_receipt_unconfirmed/);
+  const deadline=new Date(Date.parse(point)+86_400_000).toISOString();
+  const beforeDeadline=new Date(Date.parse(deadline)-1).toISOString();
+  const reports=(parts,when)=>observe('delivery_unconfirmed',both,parts,when);
+  const timeout=await reports([d('A',0),part('A',1)],deadline);
+  assert.equal(timeout.carrierReportOverdue,true);assert.equal(timeout.observation,'observed_sent');
+  assert.equal((await reports([part('A',0),uncertain],deadline)).carrierReportOverdue,undefined);
+  for(const [parts,when] of [
+    [[part('A',0),part('A',1)],beforeDeadline], [[part('A',0),part('B',1)],deadline],
+    [[part('A',0),part('A',1,{sent_at:new Date(Date.parse(point)+1).toISOString()})],deadline],
+    [[d('A',0),d('A',1)],deadline], [[part('A',0),failed],deadline], [[part('A',0),part('A',1)],'invalid'],
+  ]) await assert.rejects(reports(parts,when),/opensms_receipt_unconfirmed/);
   for (const [state,observation] of [['queued',null],['failed','uncertain'],['outcome_unknown','uncertain']]) {
     detail=gatewayDetail(state);delete detail.parts;delete detail.attempts;
     const result=await transport.inspect(original);

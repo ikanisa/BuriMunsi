@@ -76,6 +76,8 @@ export async function verifyContinuedAllocation(page,origin){
   const path='/api/admin/burimunsi/payments';
   const finder=url=>url.origin===origin && url.pathname===path+'/members';
   const detail=url=>url.origin===origin && url.pathname===path+'/'+fixturePayment.id;
+  const allocate=url=>url.origin===origin && url.pathname===path+'/'+fixturePayment.id+'/allocate';
+  const status=url=>url.origin===origin && url.pathname===path+'/'+fixturePayment.id+'/receipt-status';
   const members=Array.from({length:31},(_,i)=>({id:'synthetic-'+String(i+1).padStart(3,'0'),name:'Same roster name',
     publicId:String(800001+i),memberNumber:String(100000000001+i)}));
   const requests=[];
@@ -86,8 +88,23 @@ export async function verifyContinuedAllocation(page,origin){
     const items=remaining.slice(0,25);
     await route.fulfill({json:{items,nextCursor:remaining.length>25?items.at(-1).id:null}});
   };
-  const show=route=>route.fulfill({json:{...fixturePayment,canAllocate:true}});
-  await page.route(finder,choices);await page.route(detail,show);
+  let committed=false,reconciled=false;
+  const show=route=>route.fulfill({json:{...fixturePayment,canAllocate:true,sourceId:null,
+    ...(committed&&{version:2,state:'allocated',memberId:members[29].id,memberName:members[29].name})}});
+  const commit=async route=>{
+    const req=route.request();
+    assert.equal(req.method(),'POST');assert.match(req.headers()['idempotency-key'],/^[0-9a-f-]{36}$/);
+    assert.deepEqual(req.postDataJSON(),{memberId:members[29].id,expectedVersion:fixturePayment.version});
+    assert.equal(committed,false);committed=true;
+    await route.fulfill({json:{paymentId:fixturePayment.id,memberId:members[29].id,state:'allocated',version:2}});
+  };
+  const outcomes=async route=>{
+    assert(committed);assert.equal(route.request().method(),'GET');
+    await route.fulfill({json:{paymentId:fixturePayment.id,groupId:fixturePayment.groupId,receipts:reconciled?
+      [{recipient:'payer',status:'delivered',reason:null},{recipient:'member',status:'failed',reason:'gateway_failed'}]:
+      [{recipient:'payer',status:'sent',reason:null},{recipient:'member',status:'pending',reason:null}]}});
+  };
+  await page.route(finder,choices);await page.route(detail,show);await page.route(allocate,commit);await page.route(status,outcomes);
   try{
     await page.goto(origin+'/#/admin/payments?allocate='+fixturePayment.id);
     const select=page.getByRole('button',{name:'Choose member',exact:true});
@@ -107,6 +124,18 @@ export async function verifyContinuedAllocation(page,origin){
     assert(await page.getByText(members[29].id,{exact:true}).isVisible());
     assert(requests.some(r=>r.q==='Same roster name'&&r.after===members[24].id));
     assert(requests.some(r=>r.q===members[29].memberNumber));
-    await page.getByRole('button',{name:'Cancel',exact:true}).click();
-  }finally{await page.unroute(finder,choices);await page.unroute(detail,show);}
+    await page.getByRole('button',{name:'Confirm allocation',exact:true}).click();
+    await page.getByText('Payment allocated.',{exact:true}).waitFor();assert(committed);
+    await page.getByRole('button',{name:fixturePayment.ftId,exact:true}).click();
+    const delivery=page.getByRole('region',{name:'Receipt delivery',exact:true});
+    await delivery.getByText('Sent',{exact:true}).waitFor();await delivery.getByText('Pending',{exact:true}).waitFor();
+    reconciled=true;
+    await page.evaluate(groupId=>window.dispatchEvent(new CustomEvent('burimunsi-operations-changed',{detail:{collectionId:groupId}})),fixturePayment.groupId);
+    await delivery.getByText('Reported delivered',{exact:true}).waitFor();await delivery.getByText('Failed · Gateway failed',{exact:true}).waitFor();
+    assert.deepEqual(await delivery.locator('dt').allTextContents(),['Payer','Member']);
+    assert.equal(await delivery.getByRole('textbox').count(),0);
+    await page.getByRole('region',{name:'Payment details',exact:true}).getByRole('button',{name:'Close',exact:true}).click();
+  }finally{
+    await page.unroute(finder,choices);await page.unroute(detail,show);await page.unroute(allocate,commit);await page.unroute(status,outcomes);
+  }
 }

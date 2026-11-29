@@ -4,6 +4,7 @@ import {hasScopedAdminAuthority} from '../../session/ownerIdentity';
 import {canDisplaySessionRecords, canReadSmsEvidence} from '../../session/sessionContext';
 import {Button, Card, ErrorState, LoadingState} from '../../ui';
 import {receiptLabels, reasonLabels} from '../overview/smsOversightContract';
+import {SmsOversight} from '../overview/SmsOversight';
 import {MomoCell, MomoTable, momoReadOptions} from './MomoRecordViews';
 import {MomoSourceRevealPanel} from './MomoSourceRevealPanel';
 import {formatTime} from './OperationsRecords';
@@ -30,6 +31,8 @@ export function ReceiverSmsPanel({simplePayments = false}: {simplePayments?: boo
   return <Card className="operations-records">{groups.length > 1 && <label>Collection <select className="admin-input" value={collection} onChange={event => setSelection(event.target.value)}>
     {groups.map(item => <option key={item.collectionId} value={item.collectionId}>{item.label}</option>)}</select></label>}
     <CollectionReceipts key={JSON.stringify([authority, collection])} group={collection} simplePayments={simplePayments} />
+    {scopedCollection && user?.permissions.includes('system_health.read') && <SmsOversight request={request}
+      permissions={user.permissions} authorityKey={authority} preferSmsHealth inInbox />}
   </Card>;
 }
 

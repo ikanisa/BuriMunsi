@@ -10,7 +10,7 @@ data class ObservationEntry(val owner:ObservationOwner,val sourceKey:String,val 
     override fun toString()="ObservationEntry(redacted)"
 }
 data class ObservationSeen(val owner:ObservationOwner,val sourceKey:String,val inboxRowId:Long,val requestId:String,val bodySha256:String,
-    val inboxReceivedAt:String?=null,val capturedAt:String?=null) {
+    val inboxReceivedAt:String?=null,val capturedAt:String?=null,val receivingSimScope:String?=null) {
     override fun toString()="ObservationSeen(redacted)"
 }
 data class ObservationJournalState(val pending:List<ObservationEntry>,val seen:List<ObservationSeen>) {
@@ -89,7 +89,8 @@ class ObservationJournal(private val storage:ObservationJournalStore) {
                 return@synchronized ObservationAppend.DUPLICATE
             if(state.pending.size >= MAX_PENDING) return@synchronized ObservationAppend.FULL
             // Reuse the original operation ID. Persist the recovery envelope before any dispatch.
-            val replay = observation.copy(requestId=prior.requestId, capturedAt=prior.capturedAt ?: observation.capturedAt)
+            val replay = observation.copy(requestId=prior.requestId, capturedAt=prior.capturedAt ?: observation.capturedAt,
+                receivingSimScope=prior.receivingSimScope)
             val retained = prior.copy(capturedAt=replay.capturedAt)
             save(ObservationJournalState(state.pending + ObservationEntry(owner,sourceKey,replay),
                 state.seen.map { if(it == prior) retained else it }))
@@ -101,7 +102,7 @@ class ObservationJournal(private val storage:ObservationJournalStore) {
         checkContract(state.seen.none{it.requestId==observation.requestId},"observation_request_conflict")
         if(state.pending.size>=MAX_PENDING)return@synchronized ObservationAppend.FULL
         val entry=ObservationEntry(owner,sourceKey,observation)
-        val seen=state.seen+ObservationSeen(owner,sourceKey,inboxRowId,observation.requestId,Values.sha256(observation.rawBody),observation.inboxReceivedAt,observation.capturedAt)
+        val seen=state.seen+ObservationSeen(owner,sourceKey,inboxRowId,observation.requestId,Values.sha256(observation.rawBody),observation.inboxReceivedAt,observation.capturedAt,observation.receivingSimScope)
         // Keep all pending identities and each owner's entire replay horizon.
         val pending=state.pending+entry
         val pendingIds=pending.map{it.observation.requestId}.toSet()

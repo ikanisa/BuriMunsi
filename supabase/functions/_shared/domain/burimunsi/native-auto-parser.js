@@ -2,8 +2,9 @@
 // data only: callers own authorization, the durable provider checkpoint and
 // the atomic/idempotent database commit. A parsed record is not a ledger entry.
 import { MOMO_EXTRACTION_SCHEMA, MOMO_SCHEMA_VERSION, momoExtractionRequest, validateProviderProfile } from '../momo_pipeline.js';
-import { hasStrongProviderReference, markers, normalizePrefixedTransactionId, projectNativeAutoFacts, proveIncomingSource } from './native-auto-evidence.js';
+import { hasStrongProviderReference, markers, normalizePrefixedTransactionId, projectNativeAutoFacts, proveIncomingSource, sourceWalletEvidence } from './native-auto-evidence.js';
 import { containsAny, present, readNativeAutoSource } from './native-auto-source.js';
+import { normalizePhone } from './values.js';
 
 // Native extraction describes the addressed wallet, rather than relying on a
 // provider's product label (for example an agent cashing in to a customer).
@@ -130,4 +131,23 @@ export function hasStrongNativeTransactionIdentity(source,account,output){
  const value=extracted.normalizedOutput??output,reference=extracted.facts.provider_transaction_id,profile=validateProviderProfile(account);
  if(!profile)return false;
  return hasStrongProviderReference(source,profile,value,reference);
+}
+
+/** The worker calls this after authenticating the exact original and validating
+ * the model output. The model and the Android client cannot supply a payer proof. */
+export function nativeReceiptSourceProof(source,account,output,extracted){
+ const admitted=readNativeAutoSource(source,account);
+ if(admitted.kind!=='provider'||extracted?.kind!=='parsed')return null;
+ const value=extracted.normalizedOutput??output,facts=extracted.facts;
+ let payer=null;
+ if(facts.event_kind==='incoming_receipt'&&facts.payment_outcome==='successful'&&facts.currency==='RWF'&&
+  facts.amount_minor>0&&typeof facts.counterparty_identifier==='string'&&
+  proveIncomingSource(admitted.body,source.raw_body,value,admitted.profile,
+   facts.transaction_at?facts.transaction_datetime_raw:null,true)){
+  try{payer=normalizePhone(facts.counterparty_identifier.replaceAll('.',''));}catch{/* Masked or unsupported phone. */}
+ }
+ const {wallet,walletAmbiguous}=sourceWalletEvidence(source.raw_body,value,admitted.profile,facts);
+ return {payer,wallet,walletAmbiguous,simScope:source.receiving_sim_scope??'unknown',
+  walletReference:wallet&&hasStrongProviderReference(source,admitted.profile,value,facts.provider_transaction_id)
+   ?facts.provider_transaction_id:null};
 }

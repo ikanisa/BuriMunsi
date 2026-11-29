@@ -31,7 +31,11 @@ Deno.test('only the originally enrolled managed receipt sender can request a con
  const response=await request(token);assert.equal(response.status,200);assert.match(response.headers.get('Cache-Control')??'',/no-store/);
  const payload=await response.json();assert.deepEqual(Object.keys(payload).sort(),['expiresAt','publishableKey','serverTime','topic']);assert.equal(payload.topic,topic);
  assert.equal(payload.expiresAt,expiresAt);assert.equal(payload.publishableKey,key);assert.equal(new Date(payload.serverTime).toISOString(),payload.serverTime);
- assert.equal(calls,1);
+ const allocation={BURIMUNSI_PAYMENT_SMS_ENABLED:'false',BURIMUNSI_ALLOCATION_SMS_ENABLED:'true',BURIMUNSI_COLLECTION_ID:group};
+ assert.equal((await request(token,allocation)).status,200);
+ for(const patch of [{...allocation,BURIMUNSI_PAYMENT_SMS_ENABLED:'true'},{...allocation,BURIMUNSI_COLLECTION_ID:crypto.randomUUID()},
+  {...allocation,BURIMUNSI_ALLOCATION_SMS_ENABLED:'false'}])assert.equal((await request(token,patch)).status,404);
+ assert.equal(calls,2);
 });
 
 Deno.test("wake unavailable does not prevent an authenticated pull, and an operational pause still fences work", async () => {

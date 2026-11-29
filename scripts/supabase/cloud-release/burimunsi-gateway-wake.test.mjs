@@ -6,9 +6,10 @@ import pg from '../node_modules/pg/lib/index.js';
 import {startOwnedPg17} from '../current-pg-transfer/test-support/owned-pg17.mjs';
 
 const read=name=>readFile(new URL('../../../supabase/migrations/'+name,import.meta.url),'utf8');
-const [migration,unpaired,admin,member]=await Promise.all([read('20261122191500_burimunsi_gateway_realtime_wake.sql'),
+const [migration,unpaired,admin,member,consent,allocationWake]=await Promise.all([read('20261122191500_burimunsi_gateway_realtime_wake.sql'),
  read('20261122204000_burimunsi_unpaired_sender_wake.sql'),
- read('20261122191400_burimunsi_admin_realtime.sql'),read('20261022200028_collect_private_member_realtime.sql')]);
+ read('20261122191400_burimunsi_admin_realtime.sql'),read('20261022200028_collect_private_member_realtime.sql'),
+ read('20261129180000_burimunsi_receipt_consent.sql'),read('20261129182000_burimunsi_allocation_sender_wake.sql')]);
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const device='synthetic-sender',app='app_'+randomUUID(),group=randomUUID(),token=hash(randomBytes(32)),other=hash(randomBytes(32));
 const existingAdmin='buri:ops:'+'a'.repeat(64),memberId=randomUUID(),session=randomUUID();
@@ -75,6 +76,12 @@ test('original payer work wakes a currently authorized managed sender using only
  }
  await q(migration);
  await q(unpaired);
+ await q(`ALTER TABLE collect_sms.applications ADD COLUMN gateway_installation_id text REFERENCES collect_sms.devices(installation_id);
+   CREATE TABLE private.burimunsi_allocation_receipts(attempt_id uuid PRIMARY KEY,application_id text,collection_id text,body_sha256 text,destination_sha256 text);
+   ALTER TABLE private.burimunsi_allocation_receipts ENABLE ROW LEVEL SECURITY;
+   ALTER TABLE private.burimunsi_allocation_receipts FORCE ROW LEVEL SECURITY;`);
+ const senderRule=consent.match(/CREATE FUNCTION private\._burimunsi_allocation_sender_allowed\([\s\S]+?\$\$;/);
+ assert.ok(senderRule);await q(senderRule[0]);await q(allocationWake);
  await q(`CREATE FUNCTION collect_sms.fixture_expire() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$
  BEGIN PERFORM set_config('burimunsi.gateway_wake_frame','1',true);
  UPDATE private.burimunsi_gateway_wake_channels SET expires_at=clock_timestamp()-interval '1 second';END$$`);
@@ -121,11 +128,28 @@ test('original payer work wakes a currently authorized managed sender using only
  await gateway();await q("INSERT INTO collect_sms.devices VALUES('second',repeat('f',64),'[\"receipt\"]',1,NULL)");assert.equal(await issue(other),null);
  await put('ambiguous');assert.equal((await read()).length,2);assert.equal(await joined(rotated.topic),0);
  await gateway();await q("UPDATE collect_sms.devices SET ready=0 WHERE installation_id='second'");
+ assert.equal(await issue(other),null);
+ await q("UPDATE collect_sms.applications SET gateway_installation_id=$1 WHERE application_id=$2",[device,app]);
+ assert.deepEqual(await issue(other),rotated);
  await q('SELECT collect_sms.fixture_expire()');assert.equal(await joined(rotated.topic),0);
  await gateway();await put('expired');assert.equal((await read()).length,2);
  await gateway();const renewed=await issue(other);assert.notEqual(renewed.topic,rotated.topic);
- await q("UPDATE collect_sms.devices SET revoked_at='revoked' WHERE installation_id=$1",[device]);await put('revoked');
- assert.equal(await issue(other),null);assert.equal(await joined(rotated.topic),0);assert.equal((await read()).length,2);
+ const bindings=[
+  ['payer acknowledgment','+250780000001',true],['member balance','+250780000002',true],
+  ['different body','+250780000002',false],['member balance','+250780000003',false],
+ ];
+ for(const [index,[body,to,expected]] of bindings.entries()){
+  const id=randomUUID(),key='allocation:'+id;
+  await q('RESET ROLE');
+  await q('INSERT INTO private.burimunsi_allocation_receipts VALUES($1,$2,$3,$4,$5)',
+   [id,app,group,hash(index>1?'member balance':body),hash(index>1?'+250780000002':to)]);
+  await gateway();
+  const count=(await read()).length;await gateway();
+  await q("INSERT INTO collect_sms.messages VALUES($1,$2,$3,'accepted','receipt',0,NULL,$4,$5)",[app+':'+key,app,key,body,to]);
+  assert.equal((await read()).length,count+Number(expected));
+ }
+ await gateway();await q("UPDATE collect_sms.devices SET revoked_at='revoked' WHERE installation_id=$1",[device]);await put('revoked');
+ assert.equal(await issue(other),null);assert.equal(await joined(rotated.topic),0);assert.equal((await read()).length,4);
  await q('RESET ROLE');await q("INSERT INTO realtime.messages VALUES($1,'broadcast','operations_changed','{\"changed\":true}',true,gen_random_uuid())",[existingAdmin]);
  assert.equal(await joined(existingAdmin),1);
  await as('postgres');await q("SELECT set_config('request.jwt.claims',$1,false)",[JSON.stringify({role:'authenticated',sub:memberId,session_id:session,exp:9999999999})]);

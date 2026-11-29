@@ -366,15 +366,17 @@ test('consent echo and single approved profile use current native proof',async()
 
 test('encrypted capture retries reconcile the same request and reject changed content',async()=>{
  const f=fixture();await f.run(async adapter=>{
-  const first=await adapter.observe(actor,incoming);
+  const marked={...incoming,receivingSimScope:'multiple'};
+  const first=await adapter.observe(actor,marked);
   const initial={reads:f.state.reads,writes:f.state.writes};
-  const second=await adapter.observe(actor,incoming);
+  const second=await adapter.observe(actor,marked);
   const replay={reads:f.state.reads-initial.reads,writes:f.state.writes-initial.writes};
   assert.deepEqual({initial,replay},{initial:{reads:1,writes:4},replay:{reads:1,writes:1}});
   assert.deepEqual(second,first);assert.equal(first.status,'source_unresolved');assert.equal(first.financialEffects,0);
   assert.equal(first.bodySha256,await sha256(incoming.rawBody));assert.equal(f.state.commits,1);assert.equal(f.state.puts,1);
   assert.equal([...f.state.media.values()][0].sealed.includes(incoming.rawBody),false);
-  await assert.rejects(adapter.observe(actor,{...incoming,rawBody:'Received 251 RWF. Reference: 1234.'}),e=>e.status===409);
+  await assert.rejects(adapter.observe(actor,{...marked,rawBody:'Received 251 RWF. Reference: 1234.'}),e=>e.status===409);
+  await assert.rejects(adapter.observe(actor,{...marked,receivingSimScope:'single'}),e=>e.status===409);
  });
 });
 

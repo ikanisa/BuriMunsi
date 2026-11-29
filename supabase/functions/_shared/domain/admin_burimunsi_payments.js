@@ -9,6 +9,7 @@ import {BuriError,requireThat} from './burimunsi/errors.js';
 import {assignPayment,readPayment,readPayments,
   readMemberPaymentStatement,readOptionalMemberPaymentBalance,MEMBER_STATEMENT_PAGE_SIZE,MEMBER_STATEMENT_MAX_ROWS} from './burimunsi/postgres-payments.js';
 import {readPaymentAnalysis} from './burimunsi/postgres-payment-analysis.js';
+import {validReceiptRecipients} from './burimunsi/payer-outcomes.js';
 import {parsePaymentAnalysisQuery} from './burimunsi/payment-analysis-shared.mjs';
 import {canonicalJson,exactKeys,requireId,requireRequestId,sha256} from './burimunsi/values.js';
 
@@ -72,6 +73,7 @@ export async function adminBuriMunsiPayments(request,env) {
   const evidenceMatch=/^payments\/([A-Za-z0-9_-]+)\/sms-evidence$/.exec(path.slice(base.length));
   const relative=path.slice(base.length),match=/^payments\/([A-Za-z0-9_-]+)(\/allocate)?$/.exec(relative);
   const statusMatch=/^payments\/([A-Za-z0-9_-]+)\/allocation-receipt$/.exec(relative);
+  const deliveryMatch=/^payments\/([A-Za-z0-9_-]+)\/receipt-status$/.exec(relative);
   try{
     let result;
     if(relative==='payments/analysis'){
@@ -129,6 +131,18 @@ export async function adminBuriMunsiPayments(request,env) {
         const evidence=await readPaymentSmsEvidence(sql,groupId,paymentId);
         await authority.assertOwned();
         return {paymentId,groupId,evidence};
+      });
+    }else if(request.method==='GET'&&deliveryMatch){
+      query(url,[]);
+      const paymentId=requireId(deliveryMatch[1]);
+      result=await db.withLockedReadSnapshot(async sql=>{
+        await sql.unsafe("SET LOCAL statement_timeout='1250ms'");
+        requireThat((await scoped(sql)).canAnalyzeSms,'access_denied',403);
+        const [row]=await sql.unsafe('SELECT private.burimunsi_admin_allocation_receipts($1,$2) AS receipts',[groupId,paymentId]);
+        requireThat(row?.receipts!==null,'record_unavailable',404);
+        requireThat(validReceiptRecipients(row?.receipts),'allocation_receipts_unavailable',503);
+        await authority.assertOwned();
+        return {paymentId,groupId,receipts:row.receipts};
       });
     }else if(request.method==='GET'&&statusMatch){
       query(url,[]);

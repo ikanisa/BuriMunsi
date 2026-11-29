@@ -647,6 +647,40 @@ describe('BuriMunsi phone Payments', () => {
   const envelope = (paymentId:string, item:object|null) => ({paymentId,groupId:'fixture-group',evidence:item});
   const originalGrants = ['payments.read','sms.read','sms.reveal'];
 
+  it.each([
+    {receipts:[{recipient:'payer',status:'delivered',reason:null},{recipient:'member',status:'failed',reason:'gateway_failed'}],
+      fields:['Payer','Reported delivered','Member','Failed · Gateway failed']},
+    {receipts:[{recipient:'payer_and_member',status:'sent',reason:'carrier_report_overdue'}],
+      fields:['Payer and member','Sent · Carrier delivery report overdue']},
+    {receipts:[{recipient:'payer',status:'suppressed',reason:'payment_evidence_conflict'}],
+      fields:['Payer','Suppressed · Conflicting payment evidence','Member','No separate notice recorded']},
+    {receipts:[{recipient:'payer',status:'delivered',reason:null},{recipient:'member',status:'suppressed',reason:'member_authority_changed'}],
+      fields:['Payer','Reported delivered','Member','Suppressed · Member receipt consent or contact changed']},
+    {receipts:[],fields:['No allocation receipt recorded.']},
+  ])('shows actual allocation delivery outcomes on the payment without requesting its raw SMS ($fields)',async({receipts,fields})=>{
+    mock.authMethod='phone_passcode';mock.scoped=true;
+    const selected={...buriPayment,memberId:currentActor,memberName:'Fixture member',state:'allocated',version:2,sourceId:accountId};
+    const detail='burimunsi/payments/'+selected.id;
+    mock.request.mockImplementation(async(path:string)=>path===detail?selected:path===detail+'/receipt-status'?
+      {paymentId:selected.id,groupId:selected.groupId,receipts}:buriPage([selected]));
+    visit('/admin/payments?payment='+selected.id,['payments.read','sms.read']);
+    const panel=within(await screen.findByRole('region',{name:'Receipt delivery'}));
+    for(const field of fields)expect(await panel.findByText(field,{exact:true})).toBeVisible();
+    expect(called(evidencePath(selected.id))).toHaveLength(0);expect(called(bodyPath)).toHaveLength(0);
+    expect(panel.queryByText(accountId)).not.toBeInTheDocument();
+  });
+
+  it('withholds receipt details from operators without a current scoped SMS grant',async()=>{
+    mock.authMethod='phone_passcode';mock.scoped=true;
+    const selected={...buriPayment,memberId:currentActor,memberName:'Fixture member',state:'allocated',version:2};
+    const detail='burimunsi/payments/'+selected.id;
+    mock.request.mockImplementation(async(path:string)=>path===detail?selected:buriPage([selected]));
+    visit('/admin/payments?payment='+selected.id,['payments.read']);
+    await screen.findByRole('region',{name:'Payment details',description:momoRef});
+    expect(screen.queryByRole('region',{name:'Receipt delivery'})).not.toBeInTheDocument();
+    expect(called(detail+'/receipt-status')).toHaveLength(0);
+  });
+
   it('keeps the reference, amount, time and available allocation action together for an off-page selection',async()=>{
     mock.authMethod='phone_passcode'; mock.scoped=true;
     const selected={...buriPayment,canAllocate:true};

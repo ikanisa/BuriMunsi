@@ -289,10 +289,12 @@ internal class ObservationHeldInbox(
         val prior=marker.read()
         val data=prior?.let(::JSONObject) ?: JSONObject().put("requestId",UUID.randomUUID().toString())
             .put("generation",consent.revision.generation).put("digest",digest).put("capturedAt",Instant.now().toString())
+            .put("receivingSimScope",ObservationReceivingSim.scope(app,request.subscriptionId))
             .put("basis",if(enrollmentStore(owner,device).read()==null)"current_consent_review" else "original_enrollment")
         if(data.getLong("generation")!=consent.revision.generation || data.getString("digest")!=digest)return false
         val item=SmsObservation(data.getString("requestId"),request.rawSender,body,"catch_up",false,data.getString("capturedAt"),
-            request.serviceCentreAt,request.inboxReceivedAt,request.subscriptionId,key)
+            request.serviceCentreAt,request.inboxReceivedAt,request.subscriptionId,key,
+            if(data.has("receivingSimScope"))data.getString("receivingSimScope") else null)
         if(prior==null){val encoded=data.toString();marker.write(encoded);if(marker.read()!=encoded)return false}
         if(!authorized())return false
         return repo.recoverHeldObservation(item,consent.revision.generation)

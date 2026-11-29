@@ -4,6 +4,18 @@ import android.content.Context
 import rw.ikanisa.burimunsi.core.ObservationOwner
 
 internal object ObservationReceivingSim {
+    /** A local subscription id identifies a slot only on this handset. Snapshot
+     * routing ambiguity with the evidence without choosing or registering a wallet. */
+    fun scope(context: Context, subscription: Int?): String {
+        val active = BuriCapturePolicy.activeSubscriptions(context)
+        return when {
+            active == null || active.isEmpty() -> "unknown"
+            active.size > 1 -> "multiple"
+            subscription in active -> "single"
+            else -> "unknown"
+        }
+    }
+
     /** The SMS provider identifies the actual receiving SIM on this Admin's phone.
      * Existing paired gateway envelopes retain their original route in ObservationLegacyOwnership. */
     fun classify(context: Context, owner: ObservationOwner, subscription: Int?): ObservationLegacyOwnership.Decision {

@@ -442,6 +442,39 @@ test('exact linked SMS route uses only current payment and SMS read scope and ne
   assert.deepEqual(await (await read(original)).json(),{paymentId:'synthetic-payment',groupId:group,evidence:null});
 });
 
+test('allocation delivery metadata requires active Payments and SMS Admin scope and accepts independent recipient outcomes',async()=>{
+  const {env,setGrants}=await fixture();
+  const login=await handleAdmin(request('phone-passcode',{body:{phone,pin}}),env);
+  const cookie=login.headers.get('set-cookie').split(';')[0],paymentId='synthetic-payment';
+  const read=(id=paymentId)=>handleAdmin(routeRequest('burimunsi/payments/'+id+'/receipt-status',{cookie}),env);
+  let role='admin',canRead=true,lookups=0;
+  let receipts=[{recipient:'payer',status:'delivered',reason:null},{recipient:'member',status:'failed',reason:'gateway_failed'}];
+  const noWrite=()=>assert.fail('delivery metadata attempted a mutation');
+  Object.assign(env.DB,{transaction:noWrite,context:noWrite,readContext:noWrite,applicationWork:{assert:async()=>{}},withLockedReadSnapshot:run=>run({unsafe:async(sql,args)=>{
+    if(sql.startsWith('SET LOCAL statement_timeout'))return [];
+    if(sql.startsWith('SELECT set_config')){assert.deepEqual(args,[group]);return [];}
+    if(sql.includes('burimunsi_browser_pin_session'))return [{role,can_read_sms:canRead}];
+    assert.equal(sql,'SELECT private.burimunsi_admin_allocation_receipts($1,$2) AS receipts');
+    assert.equal(args[0],group);lookups++;return [{receipts:args[1]===paymentId?receipts:null}];
+  }})});
+  setGrants(['payments.read','sms.read']);
+  const response=await read();assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);
+  assert.deepEqual(await response.json(),{paymentId,groupId:group,receipts});
+  receipts=[{recipient:'payer_and_member',status:'sent',reason:'carrier_report_overdue'}];
+  assert.deepEqual((await (await read()).json()).receipts,receipts);
+  for(const reason of ['member_authority_changed','receipt_expired','payment_evidence_conflict','unverified_destination']){
+    receipts=[{recipient:'payer',status:'suppressed',reason}];assert.equal((await read()).status,200);
+  }
+  receipts=[];assert.deepEqual((await (await read()).json()).receipts,[]);
+  assert.equal((await read('other-group-payment')).status,404);
+  receipts=[{recipient:'payer',status:'delivered',reason:null,destination:'private'}];assert.equal((await read()).status,503);
+  assert.doesNotMatch(await (await read()).text(),/destination|private/);
+  const before=lookups;
+  role='staff';assert.equal((await read()).status,403);role='admin';canRead=false;assert.equal((await read()).status,403);
+  canRead=true;setGrants(['sms.read']);assert.equal((await read()).status,403);
+  setGrants(['payments.read']);assert.equal((await read()).status,403);assert.equal(lookups,before);
+});
+
 test('BuriMunsi Worker and Admin handler recover the original allocation after the Worker rejects its acknowledgement',async()=>{
   const {env,setGrants}=await fixture({role:'staff'});
   const paymentId='synthetic-payment',memberId='synthetic-member',requestId=crypto.randomUUID();

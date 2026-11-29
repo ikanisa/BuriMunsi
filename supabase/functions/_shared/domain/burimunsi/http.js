@@ -8,6 +8,7 @@ import {previewOnboardingFile} from './smart-onboarding-request.js';
 import {reconciliationDiagnostic} from './reconciliation-diagnostic.js';
 import {caughtReconcileFence,markReconcileFenceResponse} from './reconcile-fence-health.js';
 
+const observationFields=['requestId','rawSender','rawBody','sourceMode','complete','capturedAt','serviceCentreAt','inboxReceivedAt','subscriptionId'];
 const recordSnapshotReads = new Set(['home','homeSavings','homeWallet','payments','members','ledger','payment','member','history','staff','audit','onboardingSuggestions']);
 
 function sessionProfile(actor){
@@ -145,7 +146,7 @@ export function createNativeHandler({auth,records,contributions,members,gateway,
       }
       if(route==='/sms/observations'&&method==='POST'){
         requirePort(observations,['observe']);return json(await observations.observe(actor,await body(req,
-          ['requestId','rawSender','rawBody','sourceMode','complete','capturedAt','serviceCentreAt','inboxReceivedAt','subscriptionId'])));
+          [...observationFields,'sourceKey','receivingSimScope'],observationFields)));
       }
       if(route==='/sms/observations'&&method==='GET'){
         requirePort(observations,['page']);
@@ -184,8 +185,8 @@ export function createNativeHandler({auth,records,contributions,members,gateway,
       if(heldOperation==='observationRecoverHeld'||heldOperation==='observationRecoverHeldAck'){
         const port=heldOperation==='observationRecoverHeld'?'recoverHeld':'recoverHeldAck';
         requirePort(observations,[port]);
-        const input=await body(req,['requestId','rawSender','rawBody','sourceMode','complete','capturedAt',
-          'serviceCentreAt','inboxReceivedAt','subscriptionId','sourceKey','expectedConsentGeneration']);
+        const required=[...observationFields,'sourceKey','expectedConsentGeneration'];
+        const input=await body(req,[...required,'receivingSimScope'],required);
         wireRoute.observationBodySha256=await sha256(input.rawBody);
         return json(await observations[port](actor,input));
       }

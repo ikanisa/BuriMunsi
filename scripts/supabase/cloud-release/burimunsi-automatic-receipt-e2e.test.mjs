@@ -8,7 +8,9 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import test from 'node:test';
 import {startPayerFixture} from './fixtures/burimunsi-payer-postgres.mjs';
+import {exerciseReceiptSourceProof} from './fixtures/burimunsi-receipt-source-proof.mjs';
 import {exerciseEvidenceRelease} from './fixtures/payment-evidence-release.mjs';
+import {installAllocationGatewayFixture,openAllocationGatewayFixture} from './fixtures/burimunsi-allocation-gateway.mjs';
 import {openFixturePayerWorker} from './fixtures/burimunsi-payer-delivery.mjs';
 import pg from '../node_modules/pg/lib/index.js';
 import {installNativeChain,installHandsetInventory,nativeRuntime,nativeActor,uuid,sha,testProfile} from './fixtures/burimunsi-native-chain.mjs';
@@ -53,7 +55,7 @@ function fullWire(){
  // Run at the current test clock so future runs exercise the configured
  // recent-receipt window. A saved emulator capture can be replayed unchanged.
  const at=new Date(Date.now()-15_000),stamp=new Date(at.getTime()+7200000).toISOString().slice(0,19).replace('T',' ');
- return {...masked,requestId:uuid(12),sourceKey:sha('fresh full payer '+at),
+ return {...masked,receivingSimScope:'single',requestId:uuid(12),sourceKey:sha('fresh full payer '+at),
   capturedAt:at.toISOString(),inboxReceivedAt:at.toISOString(),serviceCentreAt:at.toISOString(),
   rawBody:`You have received 1000 RWF from EXAMPLE (${phone}) at ${stamp}. Balance: 2000 RWF. FT Id: 987654322.`};
 }
@@ -1162,57 +1164,61 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
    assert.deepEqual(worker.requests,['POST','GET']);assert.equal(await hold(armed.id),1);
   }finally{await worker.complete();}
  });
+ const fixtureOrigin='https://burimunsi-admin.ikanisa.com',token='a'.repeat(64),tokenHash=sha(token);
+ function browserRequest(id,action,key=randomUUID(),body,csrf){
+  return new Request(fixtureOrigin+'/api/admin/burimunsi/payments/'+id+action,{
+   method:body?'POST':'GET',headers:{Origin:fixtureOrigin,Cookie:'__Host-collect_admin='+token,'Idempotency-Key':key,
+    ...(body?{'Content-Type':'application/json','X-Collect-CSRF':csrf,'X-Collect-Requested-With':'collect-admin'}:{})},
+   ...(body?{body:JSON.stringify(body)}:{})});
+ }
+ function paymentBrowser(client,session,{canAllocate=()=>true,onWrite=()=>{},afterWrite,lost=false,canReadSms=true}={}){
+  const a=nativeActor(group),rr=nativeRuntime(client,group);
+  const live=()=>({adminId:'synthetic-owner',principalId:'principal',accountId:a.accountId,authVersion:1,
+   collectionId:group,sessionId:session,publicId:session,proofId:session,verifiedAt:Math.floor(Date.now()/1000),expiresAt:Math.floor(Date.now()/1000)+3600,
+   name:'Fixture operator',permissions:['payments.read',...(canReadSms?['sms.read']:[])],phone,operatorRole:'admin',storageRole:'owner',
+   accountVersion:1,credentialVersion:1});
+  const wrap=fn=>async tx=>{
+   await tx.unsafe("SELECT set_config('fixture.browser_actor',$1,true)",[JSON.stringify(live())]);
+   return fn({unsafe:(sql,args)=>{
+    if(sql.includes('FROM private.burimunsi_browser_pin_session')){
+     assert.equal(args[1],tokenHash);assert.equal(args[3],a.accountId);assert.equal(args[5],session);
+     return Promise.resolve([{role:'admin',can_allocate:canAllocate(),can_read_sms:canReadSms}]);
+    }
+    return tx.unsafe(sql,args);
+   }});
+  };
+  const db={applicationWork:{assert:async()=>{}},setBrowserPasscodeAccount(){},context:async()=>{},readContext:async()=>{},
+   prepare:sql=>({bind:(...args)=>({first:async()=>{
+    assert.match(sql,/burimunsi_browser_pin_session/);assert.deepEqual(args,[group,tokenHash,fixtureOrigin]);return {result:live()};
+   }})}),
+   withLockedReadSnapshot:fn=>rr.run('http_admin',{readOnly:true})(wrap(fn)),
+   transaction:async fn=>{
+    onWrite();
+    const result=await rr.run('http_admin')(wrap(async tx=>{const value=await fn(tx);if(afterWrite)await afterWrite();return value;}));
+    if(lost)throw Error('synthetic lost response after confirmed database commit');
+    return result;
+   }};
+  return {DB:db,BURIMUNSI_PRODUCT_MODE:'standalone',BURIMUNSI_COLLECTION_ID:group,ADMIN_ORIGINS:fixtureOrigin};
+ }
  await t.test('two tabs recover one committed browser allocation after a lost response',async()=>{
-  const fixtureOrigin='https://burimunsi-admin.ikanisa.com';
-  const a=nativeActor(group),requestId=randomUUID(),browserSession=randomUUID(),secondSession=randomUUID();
-  const token='a'.repeat(64),tokenHash=sha(token),peer=new pg.Client({
+  const requestId=randomUUID(),browserSession=randomUUID(),secondSession=randomUUID();
+  const peer=new pg.Client({
    host:f.cluster.socket,port:f.cluster.port,database:'postgres',user:f.cluster.initialUser});
   const original=fullWire(),ref='987654338';
   const input={...original,requestId:randomUUID(),sourceKey:sha(ref),rawBody:original.rawBody.replace('987654322',ref)};
   const held=await flow.route('',input);
   flow.provider({...providerOutput(input.rawBody),schema_version:NATIVE_AUTO_SCHEMA_VERSION,wallet_effect:'credit'});
   assert.deepEqual(await flow.parser.process(held.sourceId),{state:'completed',relation:'accepted'});
-  const paymentId=held.sourceId,path='/api/admin/burimunsi/payments/'+paymentId;
+  const paymentId=held.sourceId;
   // The owned fixture substitutes only the browser identity resolver and
   // minimal journal schema. The production route, mutation and read-back SQL run.
 
   const gate=()=>{let release;const wait=new Promise(resolve=>{release=resolve});return {release,wait};};
   const beforeCommit=gate(),commitPermission=gate();
   let permitted=true,posts=0;
-  const envFor=(client,session,lost=false)=>{
-   const live=()=>({adminId:'synthetic-owner',principalId:a.principalUserId,accountId:a.accountId,authVersion:1,
-    collectionId:group,sessionId:session,publicId:session,proofId:session,verifiedAt:Math.floor(Date.now()/1000),expiresAt:Math.floor(Date.now()/1000)+3600,
-    name:'Fixture operator',permissions:['payments.read'],phone,operatorRole:'admin',storageRole:'owner',
-    accountVersion:1,credentialVersion:1});
-   const rr=nativeRuntime(client,group);
-   const wrap=fn=>tx=>fn({unsafe:(sql,args)=>{
-    if(sql.includes('FROM private.burimunsi_browser_pin_session')){
-     assert.equal(args[1],tokenHash);assert.equal(args[3],a.accountId);assert.equal(args[5],session);
-     return Promise.resolve([{role:'admin',can_allocate:permitted}]);
-    }
-    return tx.unsafe(sql,args);
-   }});
-   const db={applicationWork:{assert:async()=>{}},setBrowserPasscodeAccount(){},context:async()=>{},readContext:async()=>{},
-    prepare:sql=>({bind:(...args)=>({first:async()=>{
-     assert.match(sql,/burimunsi_browser_pin_session/);assert.deepEqual(args,[group,tokenHash,fixtureOrigin]);return {result:live()};
-    }})}),
-    withLockedReadSnapshot:fn=>rr.run('http_admin',{readOnly:true})(wrap(fn)),
-    transaction:async fn=>{
-     posts++;
-     const result=await rr.run('http_admin')(wrap(async tx=>{
-      const value=await fn(tx);
-      if(lost){beforeCommit.release();await commitPermission.wait;}
-      return value;
-     }));
-     if(lost)throw Error('synthetic lost response after confirmed database commit');
-     return result;
-    }};
-   return {DB:db,BURIMUNSI_PRODUCT_MODE:'standalone',BURIMUNSI_COLLECTION_ID:group,ADMIN_ORIGINS:fixtureOrigin};
-  };
-  const request=(kind,key=requestId,body,csrf)=>new Request(fixtureOrigin+path+kind,
-    {method:body?'POST':'GET',headers:{Origin:fixtureOrigin,Cookie:'__Host-collect_admin='+token,'Idempotency-Key':key,
-      ...(body?{'Content-Type':'application/json','X-Collect-CSRF':csrf,'X-Collect-Requested-With':'collect-admin'}:{})},
-     ...(body?{body:JSON.stringify(body)}:{})});
+  const envFor=(client,session,lost=false)=>paymentBrowser(client,session,{
+   canAllocate:()=>permitted,onWrite:()=>posts++,afterWrite:lost?async()=>{beforeCommit.release();await commitPermission.wait;}:undefined,lost});
+  const request=(kind,key=requestId,body,csrf)=>browserRequest(paymentId,kind,key,body,csrf);
   const lookup=async(env,key=requestId)=>await (await adminBuriMunsiPayments(request('/allocation-receipt',key),env)).json();
   await peer.connect();
   let sent;
@@ -1255,6 +1261,11 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
     member_balance_rwf::text AS balance,allocated_at,status,reason FROM private.burimunsi_allocation_receipts
     WHERE payment_id=$1 ORDER BY recipient_kind`,[id])).rows;
   const legacyCount=await count();
+  await f.client.query(`CREATE FUNCTION private.burimunsi_browser_pin_context() RETURNS jsonb LANGUAGE sql
+      AS $$SELECT nullif(current_setting('fixture.browser_actor',true),'')::jsonb$$;
+    CREATE OR REPLACE FUNCTION private.burimunsi_browser_pin_assert_actor(text,text,text,bigint,bigint)
+      RETURNS text LANGUAGE sql AS $$SELECT private.assert_actor($1,$2,$3,$4,$5)$$;`);
+  await f.client.query(await load('20261126150200_burimunsi_admin_sms_payment_scope.sql'));
   const migration=await load('20261129170000_burimunsi_member_allocation_receipts.sql');
   await f.client.query(migration);
   assert.equal(await count(),legacyCount);
@@ -1297,6 +1308,40 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
   await f.client.query(`INSERT INTO burimunsi.payments(id,collection_id,receiving_account_id,provider,direction,amount_rwf)
     VALUES($1,$2,'wallet','mtn','outgoing',2500)`,[outgoingId,group]);
   await assign(outgoingId);assert.deepEqual(await notices(outgoingId),[]);
+  // A balance body already armed by the prior worker must remain inspectable.
+  const archiveMember=uuid(88905),archivePhone='+250780000069';
+  await f.client.query("INSERT INTO app.users(id,access_status,member_type,momo_number) VALUES($1,'active','app',$2)",[archiveMember,archivePhone]);
+  await f.client.query('INSERT INTO app.memberships(collection_id,user_id,active) VALUES($1,$2,1)',[group,archiveMember]);
+  await enable(archiveMember,archivePhone);
+  const archivedBalance=await makePayment('985549999',archivePhone);await assign(archivedBalance,archiveMember);
+  const oldWorker=await makeWorker();assert.equal((await oldWorker.drain()).outcome,'unknown');
+  assert.match(oldWorker.submitted.text,/Igiteranyo cyawe.*1,000 RWF/);
+  await installAllocationGatewayFixture(f.client);
+  for(const migration of ['20261129173000_burimunsi_receipt_template.sql','20261129180000_burimunsi_receipt_consent.sql',
+      '20261129181000_burimunsi_receipt_source_proof.sql','20261129181500_burimunsi_receipt_delivery_reports.sql',
+      '20261129183000_burimunsi_receipt_admin.sql','20261129184000_burimunsi_receipt_retention_inventory.sql'])await f.client.query(await load(migration));
+  const {rows:inventory}=await f.client.query("SELECT c->>'name' AS name FROM jsonb_array_elements(private._retention_manifest_catalog_v2()->'private_classes') c WHERE c->'blocked'='true'::jsonb");
+  for(const relation of ['allocation_receipts','receipt_phone_ownership','direct_receipt_preferences','receipt_preference_offers','receipt_link_key'])
+   assert.equal(inventory.filter(row=>row.name==='private:burimunsi_'+relation).length,1);
+  await closeDelivery(oldWorker);
+  const gateway=await openAllocationGatewayFixture(f,group);
+  const browser=paymentBrowser(f.client,randomUUID());
+  const adminCall=async(request,env=browser)=>{
+   const response=await adminBuriMunsiPayments(request,env);
+   assert.equal(response.status,200);return response.json();
+  };
+  const deliveryStatus=async id=>{
+   const response=await adminCall(browserRequest(id,'/receipt-status'));
+   assert.equal(response.paymentId,id);assert.equal(response.groupId,group);
+   return response.receipts.map(({recipient,status,reason})=>[recipient,status,reason]);
+  };
+  const allocateInAdmin=async(id,target)=>{
+   const key=randomUUID(),session=await adminAccountSession(browserRequest(id,'/receipt-status'),browser);
+   const command=()=>adminCall(browserRequest(id,'/allocate',key,{memberId:target,expectedVersion:1},session.csrfToken));
+   const result=await command();assert.deepEqual(result,await command());
+   assert.equal(result.state,'allocated');assert.equal(result.version,2);
+  };
+  assert.deepEqual(await deliveryStatus(outgoingId),[]);
   const own=await makePayment('985550001',beneficiaryPhone);
   await assign(own);
   let rows=await notices(own);
@@ -1314,24 +1359,44 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
   }});
   assert.equal((await worker.drain()).outcome,'unknown');
   assert.equal(worker.submitted.to,beneficiaryPhone);
-  assert.match(worker.submitted.text,/1,000 RWF.*CAT: -1,500 RWF/);
+  assert.equal(worker.submitted.text,'BuriMunsi: Twakiriye ubwizigame bwawe bwa 1,000. Balance: -1,500.');
   assert.doesNotMatch(worker.submitted.text,/2,000/);
   await closeDelivery(worker);
   const paidByOther=await makePayment('985550002',phone);
-  await assign(paidByOther);
+  await allocateInAdmin(paidByOther,beneficiary);
+  assert.deepEqual(await deliveryStatus(paidByOther),[['payer','pending',null],['member','pending',null]]);
+  await assert.rejects(adminCall(browserRequest(paidByOther,'/receipt-status'),paymentBrowser(f.client,randomUUID(),{canReadSms:false})),e=>e.status===403);
   rows=await notices(paidByOther);
   assert.deepEqual(rows.map(r=>[r.recipient_kind,r.balance]),[['member','-500'],['payer',null]]);
-  const sent=new Map(),splitWorkers=[];
+  const splitWorkers=new Map();
   for(let i=0;i<2;i++){
-   const worker=await makeWorker({lostReply:true});
-   assert.equal((await worker.drain()).outcome,'unknown');
-   sent.set(worker.submitted.to,worker.submitted.text);
-   splitWorkers.push(worker);
+   const worker=await makeWorker({lostReply:false,gatewayFetch:gateway.fetch});
+   const result=await worker.drain();
+   assert.equal(result.gateway_state,'accepted',JSON.stringify({result,error:worker.gatewayFailure,methods:worker.requests}));
+   splitWorkers.set(worker.submitted.to,worker);
   }
-  for(const worker of splitWorkers)await closeDelivery(worker);
-  assert.match(sent.get(beneficiaryPhone),/CAT: -500 RWF/);
-  assert.equal(sent.get(phone),'BuriMunsi: Twakiriye ubwishyu bwa 1,000 RWF. Ref: 985550002.');
-  assert.ok((await notices(paidByOther)).every(row=>row.status==='delivered'));
+  const payerWorker=splitWorkers.get(phone),memberWorker=splitWorkers.get(beneficiaryPhone);
+  assert.equal(payerWorker.submitted.text,'BuriMunsi: Twakiriye ubwishyu bwa 1,000 RWF. Ref: 985550002.');
+  assert.equal(memberWorker.submitted.text,'BuriMunsi: Twakiriye ubwizigame bwawe bwa 1,000. Balance: -500.');
+  assert.deepEqual(await deliveryStatus(paidByOther),[['payer','gateway_accepted',null],['member','gateway_accepted',null]]);
+  const reconcile=async(worker,id,role,status)=>{
+   for(let i=0;i<6;i++){
+    if((await deliveryStatus(id)).some(([who,state])=>who===role&&state===status))return;
+    const result=await worker.drain();assert.equal(result.outcome,'accepted',JSON.stringify({result,error:worker.gatewayFailure}));
+   }
+   assert.fail('original carrier outcome missing in Admin');
+  };
+  await gateway.verifyGuards(payerWorker.submitted.message_id,memberWorker.submitted.message_id);
+  await gateway.delivery(payerWorker.submitted.message_id);
+  await reconcile(payerWorker,paidByOther,'payer','delivered');
+  assert.deepEqual(await deliveryStatus(paidByOther),[['payer','delivered',null],['member','gateway_accepted',null]]);
+  await gateway.delivery(memberWorker.submitted.message_id);
+  await reconcile(memberWorker,paidByOther,'member','delivered');
+  assert.deepEqual(await deliveryStatus(paidByOther),[['payer','delivered',null],['member','delivered',null]]);
+  for(const worker of splitWorkers.values()){
+   assert.equal(worker.requests.filter(method=>method==='POST').length,1);await worker.complete();
+  }
+  assert.deepEqual(await deliveryStatus(own),[['payer_and_member','delivered',null]]);
   const first=await makePayment('985550003',beneficiaryPhone),second=await makePayment('985550004',beneficiaryPhone);
   const peer=new pg.Client({host:f.cluster.socket,port:f.cluster.port,database:'postgres',user:f.cluster.initialUser});
   await peer.connect();
@@ -1347,10 +1412,13 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
   // A revised consent, even if later re-enabled on the same phone, cannot submit the old body.
   const revoked=await makeWorker({afterClaim:()=>f.client.query(
     'UPDATE app.assisted_sms_authorizations SET consent_revision=2 WHERE recipient_user_id=$1',[beneficiary])});
-  assert.equal((await revoked.drain()).outcome,'suppressed');assert.deepEqual(revoked.requests,[]);await revoked.complete();
-  const blocked=await makeWorker();
-  assert.equal((await blocked.drain()).processed,0);assert.deepEqual(blocked.requests,[]);await blocked.complete();
-  assert.equal((await notices(first))[0].status,'suppressed');assert.equal((await notices(second))[0].status,'suppressed');
+  const downgraded=[revoked,await makeWorker()];
+  for(const fallback of downgraded){
+   assert.equal((await fallback.drain()).outcome,'unknown');
+   assert.match(fallback.submitted.text,/^BuriMunsi: Twakiriye ubwishyu bwa 1,000 RWF\. Ref: 98555000[34]\.$/);
+  }
+  for(const fallback of downgraded)await closeDelivery(fallback);
+  for(const id of [first,second])assert.deepEqual(await deliveryStatus(id),[['payer','delivered',null]]);
   // A third party, duplicate contact, held statement or stale assignment never discloses a balance.
   const stale=await makePayment('985550005',beneficiaryPhone);await assign(stale);
   await f.client.query("UPDATE private.burimunsi_allocation_receipts SET allocated_at=now()-interval '25 hours' WHERE payment_id=$1",[stale]);
@@ -1410,10 +1478,10 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
   await nativeAudit('burimunsi.members_import.attested');assert.equal((await observedOwnership())[0].ownership_id,nativeProof);
   const nativeIncoming=await makePayment('985560000',nativePhone);await assign(nativeIncoming,nativeMember);
   assert.equal((await currentOffer(nativeIncoming)).purpose,'enable');
-  const nativeNotice=await makeWorker();await nativeNotice.drain();assert.doesNotMatch(nativeNotice.submitted.text,/Igiteranyo cyawe/);await closeDelivery(nativeNotice);
+  const nativeNotice=await makeWorker();await nativeNotice.drain();assert.doesNotMatch(nativeNotice.submitted.text,/Igiteranyo cyawe|Balance:/);await closeDelivery(nativeNotice);
   const beforeAttestation=await directPayment('985560001');
   assert.equal(await currentOffer(beforeAttestation),undefined);
-  const unapproved=await makeWorker();await unapproved.drain();assert.doesNotMatch(unapproved.submitted.text,/https|Igiteranyo/);await closeDelivery(unapproved);
+  const unapproved=await makeWorker();await unapproved.drain();assert.doesNotMatch(unapproved.submitted.text,/https|Igiteranyo|Balance:/);await closeDelivery(unapproved);
   // A reviewed existing member on the standalone browser enrollment path retains
   // the exact group, member, phone and operator request alongside the ownership attestation.
   const request=randomUUID();
@@ -1423,7 +1491,7 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
     [randomUUID(),group,account,'burimunsi.members_import.attested',direct,request]);
   const thirdParty=await directPayment('985560002',phone);
   assert.equal(await currentOffer(thirdParty),undefined);
-  const thirdWorker=await makeWorker();await thirdWorker.drain();assert.doesNotMatch(thirdWorker.submitted.text,/https|Igiteranyo/);await closeDelivery(thirdWorker);
+  const thirdWorker=await makeWorker();await thirdWorker.drain();assert.doesNotMatch(thirdWorker.submitted.text,/https|Igiteranyo|Balance:/);await closeDelivery(thirdWorker);
   const invitation=await directPayment('985560003');
   assert.equal((await notices(invitation))[0].balance,null);
   const before=await currentOffer(invitation);
@@ -1453,14 +1521,47 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
   const next=await directPayment('985560004');
   assert.equal((await notices(next))[0].balance,'4000');
   const directWorker=await makeWorker();await directWorker.drain();
-  assert.match(directWorker.submitted.text,/CAT: 4,000 RWF/);
-  const unsubscribe=directWorker.submitted.text.match(/https:\/\/burimunsi-admin\.ikanisa\.com\/privacy\/r#-([a-f0-9]{64})$/)[1];
-  assert.notEqual(unsubscribe,enabled.revoke_token);
+  assert.equal(directWorker.submitted.text,'BuriMunsi: Twakiriye ubwizigame bwawe bwa 1,000. Balance: 4,000.');
   await closeDelivery(directWorker);
+  await f.client.query("UPDATE private.burimunsi_receipt_preference_offers SET expires_at=now()-interval '1 second' WHERE digest=ANY($1::text[])",[[sha(capability),sha(enabled.revoke_token)]]);
+  const renewed=await redeem(capability,'enable');
+  assert.equal(renewed.status,'enabled');assert.notEqual(renewed.revoke_token,enabled.revoke_token);
+  assert.deepEqual(await redeem(capability,'enable'),renewed);
+  // The handset cached this job. Opting out before the final online permit must stop the original balance.
+  const queued=await directPayment('985560014');
+  const queuedWorker=await makeWorker({gatewayFetch:gateway.fetch,lostReply:false});await queuedWorker.drain();
+  const queuedId=queuedWorker.submitted.message_id;
+  const {jobs}=await gateway.jobs();const queuedJob=jobs.find(job=>job.message_id===queuedId);
+  assert.ok(queuedJob);await gateway.accept(queuedJob);assert.equal((await queuedWorker.drain()).outcome,'accepted');
+  const parked=await directPayment('985560015',phone),parkedWorkers=new Map();
+  for(let i=0;i<2;i++){
+   const unassigned=await makeWorker({gatewayFetch:gateway.fetch,lostReply:false});
+   assert.equal((await unassigned.drain()).gateway_state,'accepted');
+   parkedWorkers.set(unassigned.submitted.to,unassigned);
+  }
+  const parkedMember=parkedWorkers.get(directPhone),parkedPayer=parkedWorkers.get(phone);
   const awaiting=await directPayment('985560005');
-  const revokingWorker=await makeWorker({afterClaim:async()=>assert.deepEqual(await redeem(unsubscribe,'disable'),{status:'disabled'})});
-  assert.equal((await revokingWorker.drain()).outcome,'suppressed');assert.deepEqual(revokingWorker.requests,[]);await revokingWorker.complete();
-  assert.equal((await notices(awaiting))[0].status,'suppressed');
+  const revokingWorker=await makeWorker({afterClaim:async()=>assert.deepEqual(await redeem(renewed.revoke_token,'disable'),{status:'disabled'})});
+  assert.equal((await revokingWorker.drain()).outcome,'unknown');
+  assert.match(revokingWorker.submitted.text,/^BuriMunsi: Twakiriye ubwishyu bwa 1,000 RWF\. Ref: 985560005\.$/);
+  await closeDelivery(revokingWorker);assert.equal((await notices(awaiting))[0].balance,null);
+  const permit=await gateway.permit(queuedId);assert.equal(permit.allowed,false);
+  assert.equal((await gateway.jobs()).jobs.some(job=>job.message_id===queuedId),false);
+  assert.deepEqual((await f.client.query('SELECT count(*)::int AS n FROM collect_sms.message_parts WHERE message_id=$1 AND sent_at IS NOT NULL',[queuedId])).rows,[{n:0}]);
+  await gateway.event(queuedJob,'cancelled');
+  await reconcile(queuedWorker,queued,'payer_and_member','failed');
+  assert.deepEqual(await deliveryStatus(queued),[['payer_and_member','failed','gateway_cancelled']]);
+  assert.equal(queuedWorker.requests.filter(method=>method==='POST').length,1);await queuedWorker.complete();
+  await reconcile(parkedMember,parked,'member','failed');
+  const [{state,owner_installation_id,sent}]=(await f.client.query(`SELECT m.state,m.owner_installation_id,
+    (SELECT count(*)::int FROM collect_sms.message_parts p WHERE p.message_id=m.message_id AND p.sent_at IS NOT NULL) AS sent
+    FROM collect_sms.messages m WHERE m.message_id=$1`,[parkedMember.submitted.message_id])).rows;
+  assert.deepEqual({state,owner_installation_id,sent},{state:'cancelled',owner_installation_id:null,sent:0});
+  await gateway.delivery(parkedPayer.submitted.message_id);await reconcile(parkedPayer,parked,'payer','delivered');
+  assert.deepEqual(await deliveryStatus(parked),[['payer','delivered',null],['member','failed','gateway_cancelled']]);
+  for(const notice of parkedWorkers.values()){
+   assert.equal(notice.requests.filter(method=>method==='POST').length,1);await notice.complete();
+  }
   assert.deepEqual(await redeem(enabled.revoke_token,'disable'),unavailable);
   assert.deepEqual(await redeem(capability,'enable'),unavailable);
   const after=await directPayment('985560006');assert.equal((await notices(after))[0].balance,null);
@@ -1474,7 +1575,41 @@ test('standalone capture commits encrypted SMS and records incoming and outgoing
   const queuedLate=await directPayment('985560007');
   await f.client.query("UPDATE private.burimunsi_receipt_preference_offers SET expires_at=now()-interval '1 second' WHERE digest=$1",[(await currentOffer(queuedLate)).digest]);
   const delayed=await makeWorker();await delayed.drain();
-  assert.doesNotMatch(delayed.submitted.text,/https|Igiteranyo/);await closeDelivery(delayed);
+  assert.doesNotMatch(delayed.submitted.text,/https|Igiteranyo|Balance:/);await closeDelivery(delayed);
+  // A handset sent every segment, but the carrier missed its reporting window.
+  // Only the clock is advanced in this fixture. The maintenance update and late
+  // carrier event use OpenSMS and the worker reads back its original message.
+  const late=await makePayment('985569980',archivePhone);await allocateInAdmin(late,archiveMember);
+  const timed=await makeWorker({gatewayFetch:gateway.fetch,lostReply:false});
+  assert.equal((await timed.drain()).gateway_state,'accepted');
+  const id=timed.submitted.message_id,attempt_id=randomUUID(),parts_total=1;
+  const job=(await gateway.jobs()).jobs.find(item=>item.message_id===id);assert.ok(job);
+  await gateway.accept(job);assert.equal((await gateway.permit(id)).allowed,true);
+  await gateway.event(job,'handoff_started',{attempt_id,parts_total});
+  const yesterday=new Date(Date.now()-25*3600000).toISOString();
+  await gateway.event(job,'part_sent',{attempt_id,parts_total,part_index:0,at:yesterday});
+  await reconcile(timed,late,'payer_and_member','sent');
+  await f.client.query("UPDATE collect_sms.messages SET updated_at=$1 WHERE message_id=$2 AND state='sent'",[yesterday,id]);
+  assert.deepEqual(await gateway.maintenance(),{complete:true});
+  const overdue=await timed.drain();
+  assert.equal(overdue.gateway_state,'delivery_unconfirmed',JSON.stringify({overdue,error:timed.gatewayFailure}));
+  assert.deepEqual(await deliveryStatus(late),[['payer_and_member','sent','carrier_report_overdue']]);
+  await gateway.event(job,'part_delivered',{attempt_id,parts_total,part_index:0});
+  await reconcile(timed,late,'payer_and_member','delivered');
+  assert.equal(timed.requests.filter(method=>method==='POST').length,1);await timed.complete();
+  const interrupted=await makePayment('985569981',archivePhone);await allocateInAdmin(interrupted,archiveMember);
+  const absent=await makeWorker({lostReply:false,gatewayFetch:async(url,options)=>{
+   if(options.method==='POST')throw Error('fixture crash before reaching OpenSMS');
+   return gateway.fetch(url,options);
+  }});
+  assert.equal((await absent.drain()).outcome,'unknown');
+  assert.deepEqual(await deliveryStatus(interrupted),[['payer_and_member','unknown','gateway_unconfirmed']]);
+  await f.client.query('UPDATE private.burimunsi_allocation_receipts SET next_check_at=now() WHERE payment_id=$1',[interrupted]);
+  assert.equal((await absent.drain()).outcome,'unknown');assert.deepEqual(absent.requests,['POST','GET']);
+  assert.equal((await f.client.query('SELECT count(*)::int AS n FROM collect_sms.messages WHERE message_id=$1',[absent.submitted.message_id])).rows[0].n,0);
+  await absent.complete();
+  await f.client.query("UPDATE private.burimunsi_allocation_receipts SET next_check_at='infinity' WHERE payment_id=$1",[interrupted]);
+  await exerciseReceiptSourceProof({client:f.client,group,flow,fullWire,providerOutput,enable,assign,notices,makeWorker,closeDelivery});
   // The public statement cannot attest a closing amount above its page limit.
   const large=uuid(88904),largePhone='+250780000068';
   await f.client.query("INSERT INTO app.users(id,access_status,member_type,momo_number) VALUES($1,'active','app',$2)",[large,largePhone]);

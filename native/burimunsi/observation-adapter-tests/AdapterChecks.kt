@@ -1073,6 +1073,8 @@ fun main(args:Array<String>) {
   fun cycle()=ObservationSyncCycle.run(e.context,true,restore={e.repository},stopped={false})
   check(cycle().completed)
   val original=e.repository.requests[1]
+  check(original.receivingSimScope=="single")
+  ReceiverFixture.subscriptions=setOf(3,4) // A repair reuses the original envelope after a SIM change.
   e.repository.retainedSources.remove(original.sourceKey);e.repository.retainedSourceKeys.remove(original.sourceKey)
   val missing=cycle();check(!missing.completed && missing.more)
   check(e.repository.reports.last().let{it.state=="incomplete"&&it.missingCount==1&&it.candidateCount==3})
@@ -1108,6 +1110,10 @@ fun main(args:Array<String>) {
   e.context.contentResolver.rows=listOf(row(31),row(32)+("sub_id" to 4)+("date" to time+5))
   var cycle=ObservationSyncCycle.run(e.context,true,restore={e.repository},stopped={false})
   check(cycle.completed&&e.repository.requests.size==2&&e.repository.reports.last().candidateCount==2)
+  val submitted=e.repository.requests
+  check(submitted.map{it.receivingSimScope}==listOf("single","multiple"))
+  check(submitted.map{rw.ikanisa.burimunsi.data.observationBody(it).getString("receivingSimScope")}==listOf("single","multiple"))
+  check(!rw.ikanisa.burimunsi.data.observationBody(submitted.first().copy(receivingSimScope=null)).has("receivingSimScope"))
   e.context.contentResolver.rows=e.context.contentResolver.rows+listOf(row(33)+("sub_id" to null));ObservationInboxRevision.changed()
   cycle=ObservationSyncCycle.run(e.context,true,restore={e.repository},stopped={false})
   check(!cycle.completed&&e.repository.requests.size==2&&e.repository.reports.last().pendingCount==1)

@@ -301,6 +301,7 @@ export class PostgresNativeObservations {
     serviceCentreAt: value.serviceCentreAt,
     inboxReceivedAt: value.inboxReceivedAt,
     subscriptionId: value.subscriptionId,
+    ...(value.receivingSimScope === undefined ? {} : {receivingSimScope:value.receivingSimScope}),
     ...(value.sourceKey ? { sourceKey: value.sourceKey } : {}),
     ...(heldGeneration!==null ? { heldConsentGeneration:heldGeneration } : {}),
    }),
