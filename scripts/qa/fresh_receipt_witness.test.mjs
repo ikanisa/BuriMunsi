@@ -9,6 +9,7 @@ import { startOwnedPg17 } from '../supabase/current-pg-transfer/test-support/own
 const fixtureSql = fileURLToPath(new URL('./fresh_receipt_witness.fixture.sql', import.meta.url));
 const migration = fileURLToPath(new URL('../../supabase/migrations/20261124114500_burimunsi_payments.sql', import.meta.url));
 const witness = fileURLToPath(new URL('./fresh_receipt_witness.sql', import.meta.url));
+const walletExport = fileURLToPath(new URL('./wallet_payments_export.sql', import.meta.url));
 const defaultBindings = {
   collection_id: 'group-a', receiving_account_id: 'wallet-a', provider: 'm-money',
   provider_reference: '0001', amount_rwf: '1000',
@@ -39,6 +40,8 @@ test('fresh receipt witness checks exactly one scoped and timely SMS-linked paym
       ('earlier-capture','group-a','wallet-a','m-money','0003','incoming',1000,'2026-11-24T08:00:00Z','2026-11-24T08:02:00Z','old-sms'),
       ('other-group','group-b','wallet-a','m-money','0001','incoming',1000,'2026-11-24T08:00:00Z','2026-11-24T08:02:00Z','other-sms'),
       ('other-wallet','group-a','wallet-b','m-money','0001','incoming',1000,'2026-11-24T08:00:00Z','2026-11-24T08:02:00Z',null),
+      ('end-boundary','group-a','wallet-a','m-money','0004','incoming',1111,'2026-11-24T08:10:00Z','2026-11-24T08:10:30Z',null),
+      ('unknown-time','group-a','wallet-a','m-money','0005','incoming',1333,null,'2026-11-24T08:05:00Z',null),
       ('other-provider','group-a','wallet-a','wallet-other','0001','incoming',1000,'2026-11-24T08:00:00Z','2026-11-24T08:02:00Z',null);
   `);
   assert.equal(setup.status, 0, setup.stderr);
@@ -76,4 +79,36 @@ test('fresh receipt witness checks exactly one scoped and timely SMS-linked paym
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /permission denied/);
   });
+  const exportWallet = (override = {}, role = 'collect_runtime') => {
+    const { collection_id, receiving_account_id, provider, start, end } = { ...defaultBindings, ...override };
+    return psql(role, Object.entries({ collection_id, receiving_account_id, provider, start, end })
+      .flatMap(([key, val]) => ['-v', key + '=' + val]).concat('-f', walletExport));
+  };
+  await t.test('wallet export keeps the inclusive start and undated payments, excludes other scopes and end', () => {
+    const result = exportWallet();
+    assert.equal(result.status, 0, result.stderr);
+    const rows = result.stdout.trimEnd().split('\n').map(line => line.split(','));
+    assert.deepEqual(rows.shift(), ['collection_id','receiving_account_id','provider','currency',
+      'occurred_at','provider_reference','direction','amount_rwf','allocation_state']);
+    assert.deepEqual(rows.map(row => row[5]), ['0001','0003','0002','0005']);
+    assert.ok(rows.every(row => row[0] === 'group-a' && row[1] === 'wallet-a' && row[2] === 'm-money'));
+    assert.equal(rows.at(-1)[4], '');
+  });
+  await t.test('wallet export rejects ambiguous or invalid inputs before producing a header', () => {
+    for (const override of [{provider:'  '}, {receiving_account_id:''},
+      {start:'2026-11-24T08:00:00'}, {start:'2026-02-30T08:00:00Z'},
+      {end:'2026-11-24T07:59:59Z'}, {end:'2026-11-24T08:00:00Z'}]) {
+      const result = exportWallet(override);
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /invalid_wallet_export_inputs/);
+    }
+  });
+  await t.test('anonymous role cannot export wallet data', () => {
+    const result = exportWallet({}, 'anon');
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /permission denied/);
+  });
+
 });

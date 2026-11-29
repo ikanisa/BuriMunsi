@@ -4,13 +4,12 @@ Use one group, receiving account, provider and currency for each comparison. The
 
 ## Export the recorded payments
 
-Use the authorized custodian's read-only database connection. Enter the group, wallet and provider using the identifiers verified with the operator. The query returns the canonical payment amounts, allocation and references for that wallet, including rows whose event time still needs placement.
+Use the authorized custodian's read-only database connection. Enter the group, wallet and provider using the identifiers verified with the operator. The query returns canonical amounts, allocation and references for that wallet, including rows whose event time still needs placement. Save the five psql bindings in a mode-0600 file outside Git: one `\set name 'value'` line for each of `collection_id`, `receiving_account_id`, `provider`, `start` and `end`. Use ISO timestamps with explicit offsets. Treat any nonzero exit as no usable export; do not reconcile from empty or partial output. A header-only successful export is not proof of no activity unless access has first been checked against a known in-scope payment.
 
 ```sh
 umask 077
-psql -Xq -v ON_ERROR_STOP=1 \
-  -v collection_id="$GROUP_ID" -v receiving_account_id="$WALLET_ID" -v provider="$PROVIDER" \
-  -v start="$START" -v end="$END" -f scripts/qa/wallet_payments_export.sql > "$PRIVATE/payments.csv"
+psql -Xq -v ON_ERROR_STOP=1 -f "$PRIVATE/wallet-bindings.psql" \
+  -f scripts/qa/wallet_payments_export.sql > "$PRIVATE/payments.csv" 2> "$PRIVATE/wallet-export-errors.log"
 ```
 
 ## Normalize the independent statement
