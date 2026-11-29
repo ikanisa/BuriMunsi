@@ -73,6 +73,17 @@ test('fresh receipt witness checks exactly one scoped and timely SMS-linked paym
       assert.match(result.stderr, /invalid_fresh_receipt_witness_input/);
     }
   });
+  await t.test('malformed scope, amount and calendar inputs fail without a count', () => {
+    for (const override of [{collection_id:' '}, {receiving_account_id:' wallet-a'},
+      {provider:'\t'}, {amount_rwf:'one'}, {amount_rwf:'1e3'}, {amount_rwf:'0'},
+      {amount_rwf:'9007199254740992'}, {amount_rwf:'9999999999999999999999'},
+      {start:'2026-02-30T07:59:00Z'}, {end:'24 November 2026 08:10:00+00:00'}]) {
+      const result = run(override);
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /invalid_fresh_receipt_witness_input/);
+    }
+  });
   await t.test('anonymous role cannot read witness rows', () => {
     const result = run({}, 'anon');
     assert.notEqual(result.status, 0);
