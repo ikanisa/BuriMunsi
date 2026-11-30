@@ -133,7 +133,14 @@ def reconcile(canonical, wallet, original, scope, start, end, opening, closing, 
         if row['direction'] == 'incoming':
             flag('incoming_fee_requires_review', source=[row])
             continue
-        parent = wallet_refs.get(row['original_reference'], [])
+        parent_ref = row['original_reference']
+        parent = wallet_refs.get(parent_ref, [])
+        if parent_ref.strip() and (len(parent) != 1 or parent[0]['kind'] != 'payment'):
+            # The statement claims a link. Keep it open if the referenced
+            # movement cannot be verified within this statement window.
+            evidence = [p for p in parent if p is not row] + [row]
+            flag('fee_original_payment_unverified', source=evidence)
+            continue
         if any(p['fee_rwf'] for p in parent):
             flag('fee_may_be_counted_twice', source=[*parent, row])
     for row in reversal_rows:

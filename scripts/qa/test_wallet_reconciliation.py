@@ -75,6 +75,30 @@ class WalletTests(unittest.TestCase):
         r = self.check(196)
         self.assertEqual((r['result'], r['matched_payments']), ('matched', 1))
 
+    def test_unverified_linked_fee_does_not_clear_when_amounts_balance(self):
+        for ref in ('absent-within-cutoff', 'fee1'):
+            with self.subTest(ref=ref):
+                self.export([self.p()], [self.w(), self.w(kind='fee', direction='outgoing',
+                            amount_rwf='4', provider_reference='fee1', original_reference=ref)])
+                r = self.check(196)
+                self.assertEqual(r['wallet_rwf']['difference'], 0)
+                self.assertEqual(r['matched_payments'], 1)
+                self.assertEqual(r['result'], 'exceptions')
+                self.assertEqual(r['exceptions'], [{'reason': 'fee_original_payment_unverified',
+                                                   'wallet_lines': [3], 'canonical_lines': []}])
+
+    def test_fee_cannot_link_to_nonpayment_movement(self):
+        self.export([self.p()], [self.w(), self.w(kind='fee', direction='outgoing', amount_rwf='2',
+                    provider_reference='fee1'), self.w(kind='fee', direction='outgoing', amount_rwf='4',
+                    provider_reference='fee2', original_reference='fee1')])
+        self.assertEqual(self.check(194)['exceptions'], [{'reason': 'fee_original_payment_unverified',
+                                                          'wallet_lines': [3, 4], 'canonical_lines': []}])
+
+    def test_unlinked_standalone_fee_is_not_a_broken_claimed_link(self):
+        self.export([self.p()], [self.w(), self.w(kind='fee', direction='outgoing', amount_rwf='4',
+                    provider_reference='fee1')])
+        self.assertEqual(self.check(196)['result'], 'matched')
+
     def test_double_reported_fee_and_imprecise_canonical_time(self):
         self.export([self.p(occurred_at='')], [self.w(fee_rwf='5'), self.w(kind='fee', direction='outgoing',
                     amount_rwf='5', provider_reference='fee1', original_reference='001')])
