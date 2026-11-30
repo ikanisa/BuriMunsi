@@ -1,5 +1,21 @@
 # Two fresh local runtime and Realtime fixtures
 
+## Historical qualification status
+
+This is a retained manual qualification proposal, not a current BuriMunsi CI
+or launch gate. The first BuriMunsi import containing the runner (`5723a09`)
+already differed from its reviewed source cohort. At `4485911`, ten of its
+32 input pins did not match. The runner must refuse this source before any
+driver connection or database setup. Do not substitute current hashes, relax
+the refusal test, or cite a predecessor witness as current qualification.
+
+The maintained `make test-backend-operations` and
+`make test-backend-owned-pg` checks are separate. Report their actual scope
+and results; neither certifies the historical two-fixture SMTP/Realtime
+witness or hosted Realtime behavior. If this specific witness is required,
+review and qualify a coherent current BuriMunsi cohort on owned PostgreSQL
+with the locked dependencies and an independent reviewer before adopting it.
+
 `qualify-member-realtime-native.mjs` prepares two new PostgreSQL17 databases and runs the maintained actual-runtime SMTP witness and the separate Realtime interface subset. It uses the existing locked `pg@8.16.3` and Deno2.9.6, without another dependency, database reset or test fence bypass.
 
 Use Node24. Supply `COLLECT_CI_SYNTHETIC=true`, `COLLECT_DENO` as the physical absolute executable path, and `COLLECT_MEMBER_REALTIME_ADMIN_DATABASE_URL` through the existing private environment. That URL must have username `collect_test`, a password, literal `127.0.0.1`, an explicit numeric port and exactly `/postgres`, with no query/hash. IPv6, `localhost`, hosted names, encoded usernames, normalized path tricks and command arguments are refused. Never place the URL in arguments, source, logs or a shell command. The caller consumes/deletes its credential variable before spawning a child. Its physical source root comes only from its maintained location, without an override.

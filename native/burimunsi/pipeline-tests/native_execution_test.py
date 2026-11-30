@@ -737,14 +737,21 @@ class DeviceSafety(unittest.TestCase):
         self.assertNotIn("['install', '-r'",source)
     def test_jdk21_alone_is_not_a_build_ready_java(self):
         completed=argparse.Namespace(returncode=0,stderr='openjdk version "21.0.1"',stdout='')
-        with patch.object(pre.subprocess,'run',return_value=completed):
+        with patch.object(pre.os, 'environ', {}), \
+             patch.object(pre.shutil, 'which', return_value='/tools/java'), \
+             patch.object(pre.subprocess, 'run', return_value=completed) as version:
             report=pre.inspect('/nonexistent-android-sdk')
+        version.assert_called_once_with(['/tools/java', '-version'], text=True, capture_output=True, timeout=10)
         self.assertFalse(next(c for c in report['checks'] if c['name']=='java')['ok'])
     def test_jdk17_is_correct_java(self):
         runtime = argparse.Namespace(returncode=0, stderr='openjdk version "17.0.1"', stdout='')
         compiler = argparse.Namespace(returncode=0, stderr='', stdout='javac 17.0.1')
-        with patch.object(pre.subprocess, 'run', side_effect=[runtime, compiler]):
+        with patch.object(pre.os, 'environ', {}), \
+             patch.object(pre.shutil, 'which', side_effect=['/tools/java', '/tools/javac']), \
+             patch.object(pre.subprocess, 'run', side_effect=[runtime, compiler]) as version:
             report = pre.inspect('/nonexistent-android-sdk')
+        self.assertEqual([call.args[0] for call in version.call_args_list],
+                         [['/tools/java', '-version'], ['/tools/javac', '-version']])
         self.assertTrue(next(c for c in report['checks'] if c['name']=='java')['ok'])
         self.assertFalse(report['ready_for_build'])
         self.assertIsNone(report['sdk_licences_accepted'])
