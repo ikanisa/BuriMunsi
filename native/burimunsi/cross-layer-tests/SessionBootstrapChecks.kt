@@ -25,6 +25,7 @@ import rw.ikanisa.burimunsi.data.Transport
 import rw.ikanisa.burimunsi.gateway.GatewayFixture
 import rw.ikanisa.burimunsi.storage.SecureStore
 import rw.ikanisa.burimunsi.ui.BuriViewModel
+import rw.ikanisa.burimunsi.ui.NativeReceiverStatus
 import rw.ikanisa.burimunsi.ui.Sheet
 
 private val flavor = if (BuildConfig.IS_GATEWAY) "internal_receiver" else "staff"
@@ -293,8 +294,16 @@ private suspend fun equalProfileRefresh() {
         check(before == refreshed && before !== refreshed) { "The screen kept an obsolete profile instance" }
         check(model.state.home != null && model.allows(Capability.READ))
         if (BuildConfig.IS_GATEWAY) {
-            val permissions = kotlinx.coroutines.CompletableDeferred<Array<String>>()
-            model.onFixtureMain { requestReceivingPermissions { permissions.complete(it) } }
+            val notice = kotlinx.coroutines.CompletableDeferred<NativeReceiverStatus.PermissionOffer>()
+            val permissions = kotlinx.coroutines.CompletableDeferred<List<String>>()
+            model.onFixtureMain { prepareReceivingPermissions(automatic = false) { notice.complete(it) } }
+            val offer = withTimeout(5_000) { notice.await() }
+            check(offer.names.contains(android.Manifest.permission.READ_SMS))
+            check(!permissions.isCompleted)
+            model.onFixtureMain {
+                check(offer.isCurrent())
+                offer.confirm { permissions.complete(it) }
+            }
             check(withTimeout(5_000) { permissions.await() }.contains(android.Manifest.permission.READ_SMS))
         } else {
             check(!model.allows(Capability.GATEWAY))
