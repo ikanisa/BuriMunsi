@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { openApplicationWork } from '../../application-fence.js';
 import { createOpenSmsReceiptTransport } from '../../opensms-receipts.js';
-import { drainBuriMunsiPaymentSms, scheduledPaymentSmsResult } from '../../domain/burimunsi/payment-sms-delivery.mjs';
+import { drainBuriMunsiAllocationSms, drainBuriMunsiPaymentSms, scheduledPaymentSmsResult } from '../../domain/burimunsi/payment-sms-delivery.mjs';
 import { renderAllocationSms, renderPaymentSms } from '../../domain/burimunsi/payment-sms-template.mjs';
 
 const sha = x => createHash('sha256').update(x).digest('hex');
@@ -31,7 +31,7 @@ const available = {
   COLLECT_SMS_ENABLED: 'true', COLLECT_SMS_DISPATCH_PAUSED: 'false', COLLECT_SMS_CORE_SOURCE_SHA256: source, BUILD_SOURCE_ID: source,
 };
 
-async function run({ job = row, prepare = 'prepared', lost = false, config = {}, transportFactory } = {}) {
+async function run({ job = row, prepare = 'prepared', lost = false, config = {}, transportFactory, allocation = false } = {}) {
   let admission;
   const backend = {
     async register(id, sourceSha256, kind) {
@@ -50,9 +50,9 @@ async function run({ job = row, prepare = 'prepared', lost = false, config = {},
     applicationWork: work, async context() {},
     async transaction(f) {
       return f({ async unsafe(sql, args) {
-        const op = /private\.burimunsi_(\w+)_payment_sms/.exec(sql)?.[1];
+        const op = sql.includes('private.burimunsi_prepare_member_allocation_sms_v3(') ? 'prepareBalance' : /private\.burimunsi_(\w+)_(?:allocation|payment)_sms/.exec(sql)?.[1];
         operations.push([op, args]);
-        return [{ result: op === 'claim' ? (job ? [job] : []) : op === 'prepare' ? prepare : true }];
+        return [{ result: op === 'claim' ? (job ? [job] : []) : ['prepare','prepareBalance'].includes(op) ? prepare : true }];
       } });
     },
   };
@@ -66,7 +66,7 @@ async function run({ job = row, prepare = 'prepared', lost = false, config = {},
     async inspectRecorded(message) { operations.push(['get', message]); return outcome; },
   });
   try {
-    const result = await drainBuriMunsiPaymentSms(
+    const result = await (allocation ? drainBuriMunsiAllocationSms : drainBuriMunsiPaymentSms)(
       { ...available, ...config, DB: database, COLLECT_FENCE_WORK: work }, { makeTransport: transportFactory ?? makeTransport },
     );
     return { result, operations };
@@ -267,4 +267,25 @@ test('the payer journal and scheduled result keep each legitimate gateway state 
     assert.deepEqual(operations.at(-1)[1].slice(0,5),[group,row.attempt_id,row.claim_token,'accepted',state]);
     assert.deepEqual(scheduledPaymentSmsResult(result),{status:'complete',processed:1,outcome:'accepted',gateway_state:state});
   }
+});
+
+test('allocation fallback arms both commitments but sends only the payer wording after access changes', async () => {
+  const config = {
+    BURIMUNSI_ALLOCATION_SMS_ENABLED: 'true', BURIMUNSI_PAYMENT_SMS_ENABLED: 'false',
+    BURIMUNSI_PRODUCT_MODE: 'standalone', BURIMUNSI_COLLECTION_ID: group,
+  };
+  const job = { ...row, reference, member_balance_rwf: '28750', receipt_template_version: 2 };
+  const member = renderAllocationSms(job);
+  const payer = renderAllocationSms({...job, member_balance_rwf: null});
+  assert.match(member, /28,750/);
+  assert.doesNotMatch(payer, /Balance|28,750/);
+  const fallback = await run({allocation:true, config, job, prepare:'prepared_payer'});
+  assert.deepEqual(fallback.operations.map(([op]) => op), ['claim','prepareBalance','post','finish']);
+  assert.deepEqual(fallback.operations[1][1].slice(3), [sha(member),sha(payer)]);
+  assert.equal(fallback.operations[2][1].text,payer);
+  assert.equal(fallback.operations[2][1].messageId,job.message_id);
+  const unchanged = await run({allocation:true, config, job});
+  assert.equal(unchanged.operations[2][1].text, member);
+  const held = await run({allocation:true, config, job, prepare:'held'});
+  assert.deepEqual(held.operations.map(([op]) => op), ['claim','prepareBalance']);
 });
