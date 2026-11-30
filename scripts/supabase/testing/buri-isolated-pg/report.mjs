@@ -11,3 +11,14 @@ export function assertCompleteTap(output,expected){
   throw Error('SYNTHETIC_BURI_TEST_COVERAGE_UNCONFIRMED');
  return counts.pass;
 }
+
+// Fixed reason tokens only. Never echo the PostgreSQL startup log or its paths.
+export function postgresStartupReason(tail){
+ if(typeof tail!=='string')return 'SYNTHETIC_POSTGRES_START_UNCLASSIFIED';
+ const lines=tail.split(/\r?\n/);
+ if(lines.some(line=>/LOG:\s+could not create Unix socket .*: Operation not permitted\s*$/.test(line)))
+  return 'SYNTHETIC_POSTGRES_UNIX_SOCKET_BLOCKED';
+ if(lines.some(line=>/LOG:\s+could not bind Unix address .*: Address already in use\s*$/.test(line)))
+  return 'SYNTHETIC_POSTGRES_UNIX_SOCKET_IN_USE';
+ return 'SYNTHETIC_POSTGRES_START_UNCLASSIFIED';
+}

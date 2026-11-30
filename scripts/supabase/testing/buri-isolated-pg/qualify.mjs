@@ -1,12 +1,12 @@
 // Run the retained BuriMunsi PostgreSQL tests against disposable local PG17.
 // Each suite receives the identity of its own temporary Unix socket.
 import {execFileSync,spawn,spawnSync} from 'node:child_process';
-import {chmodSync,mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {chmodSync,closeSync,constants,fstatSync,mkdirSync,mkdtempSync,openSync,readSync,realpathSync,rmSync} from 'node:fs';
 import {randomInt} from 'node:crypto';
 import {isAbsolute,join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
-import {assertCompleteTap} from './report.mjs';
+import {assertCompleteTap,postgresStartupReason} from './report.mjs';
 import {setImmediate as yieldToSignals} from 'node:timers/promises';
 
 const bin=process.env.COLLECT_BURI_TEST_PG_BIN_DIR,qualify=process.env.COLLECT_BURI_TEST_PG_QUALIFY;
@@ -72,6 +72,18 @@ for(const name of ['postgres','initdb','pg_ctl','psql']){
  const path=join(bin,name),out=execFileSync(path,['--version'],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},timeout:15000});
  if(!new RegExp('^'+name+' \\(PostgreSQL\\) 17\\.').test(out))throw Error('POSTGRES_17_BINARIES_REQUIRED');
 }
+function boundedStartupLog(file){
+ let fd;
+ try{
+  fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  const stats=fstatSync(fd);
+  if(!stats.isFile())return '';
+  const limit=Math.min(stats.size,64*1024),bytes=Buffer.alloc(limit);
+  const read=readSync(fd,bytes,0,limit,stats.size-limit);
+  return bytes.subarray(0,read).toString('utf8');
+ }catch{return '';}
+ finally{if(fd!==undefined)closeSync(fd);}
+}
 for(const suite of suites){
  await yieldToSignals();requireRunning();
  const root=mkdtempSync(join(parent,'collect-buri-fixture-')),data=join(root,'data'),socket=join(root,'socket'),log=join(root,'postgres.log');
@@ -82,7 +94,9 @@ for(const suite of suites){
  try{
   run('initdb',['-D',data,'--username=postgres','--auth-local=trust','--auth-host=reject','--encoding=UTF8','--no-instructions']);
   await yieldToSignals();requireRunning();
-  startAttempted=true;run('pg_ctl',['-D',data,'-l',log,'-o',`-k ${socket} -p ${port} -c listen_addresses='' -c unix_socket_permissions=0700`,'-w','start']);
+  startAttempted=true;
+  try{run('pg_ctl',['-D',data,'-l',log,'-o',`-k ${socket} -p ${port} -c listen_addresses='' -c unix_socket_permissions=0700`,'-w','start']);}
+  catch{throw Error(postgresStartupReason(boundedStartupLog(log)));}
   await yieldToSignals();requireRunning();
   const psql=join(bin,'psql'),baseArgs=['-h',socket,'-p',String(port),'-U','postgres','-d','postgres','-XAtq','-v','ON_ERROR_STOP=1'];
   const identity=execFileSync(psql,[...baseArgs,'-c',"SELECT (inet_server_addr() IS NULL)::text||':'||current_setting('data_directory')||':'||(current_setting('server_version_num')::int/10000)::text"],{env:toolEnv,encoding:'utf8',timeout:10000}).trim();
