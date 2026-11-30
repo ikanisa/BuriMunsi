@@ -13,14 +13,18 @@ import {prepareAdminPair} from './r06_prepare_admin_pair.mjs';
 const control = ['index.html', 'manifest.json', 'custom-sw.js', 'version.json', '_headers', '_redirects', 'robots.txt'];
 const entry = 'assets/admin-entry.js';
 const lazy = 'assets/admin-lazy.js';
+const pinnedBrandAssets = [brand.icon, 'icons/burimunsi-192.png', 'icons/burimunsi-512.png',
+  'icons/burimunsi-maskable-512.png', 'screenshots/admin-desktop.webp'];
 async function build(root, label) {
   const raw = join(root, label + '-raw');
   const output = join(root, label);
   await fs.mkdir(join(raw, 'assets'), {recursive: true});
-  await fs.mkdir(join(raw, 'icons'));
-  await fs.copyFile(new URL('../../admin-web/public/' + brand.icon, import.meta.url), join(raw, brand.icon));
+  for (const asset of pinnedBrandAssets) {
+    await fs.mkdir(join(raw, asset.split('/')[0]), {recursive: true});
+    await fs.copyFile(new URL('../../admin-web/public/' + asset, import.meta.url), join(raw, asset));
+  }
   await fs.writeFile(join(raw, 'index.html'),
-    `<!doctype html><title>${brand.name}</title><meta name="description" content="${brand.description}"><link href="./${brand.icon}"><script type="module" src="./${entry}"></script>`);
+    `<!doctype html><title>${brand.name}</title><meta name="description" content="${brand.description}"><link href="./${brand.icon}"><link rel="apple-touch-icon" sizes="192x192" href="./icons/burimunsi-192.png"><script type="module" src="./${entry}"></script>`);
   await fs.writeFile(join(raw, entry), `export const release = "${label}";`);
   await fs.writeFile(join(raw, lazy), `export const chunk = "${label}";`);
   const {assetId} = await packagePwa(raw, output);
@@ -43,8 +47,12 @@ test('original packages miss the other lazy asset; paired copies serve exact byt
   assert.equal(report.status, 'static-inventory-compatible');
   assert.equal(report.deployable, false);
   assert.equal(report.hosted_acceptance, false);
-  assert.equal(report.promotion.identical, 3);
-  assert.equal(report.rollback.identical, 3);
+  for (const direction of [report.promotion, report.rollback]) {
+    assert.deepEqual(direction, {
+      required: pinnedBrandAssets.length + 2, identical: pinnedBrandAssets.length + 2,
+      missing: 0, different_bytes: 0,
+    });
+  }
   assert.deepEqual(JSON.parse(await fs.readFile(join(target, 'pair.json'), 'utf8')), report);
   for (const [side, active, retained] of [['baseline', old, next], ['candidate', next, old]]) {
     for (const file of control) {
