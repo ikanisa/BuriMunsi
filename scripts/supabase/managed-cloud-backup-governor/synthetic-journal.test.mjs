@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -6,7 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {JournalError,dispatchManagedBackup,prepareSyntheticAttempt,readSyntheticAttempt,recordSyntheticDispatchIntent,recordSyntheticOutcome} from './synthetic-journal.mjs';
 const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',other='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',code=x=>e=>e instanceof JournalError&&e.code===x;
-const fixture=async fn=>{const root=mkdtempSync('/private/tmp/collect-journal-fixture-');try{return await fn(root);}finally{rmSync(root,{recursive:true,force:true});}};
+const fixture=async fn=>{const root=mkdtempSync(join(tmpdir(), 'collect-journal-fixture-'));try{return await fn(root);}finally{rmSync(root,{recursive:true,force:true});}};
 const opts=(root,operationId=id)=>({mode:'synthetic',root,operationId});
 function race(root){return new Promise(resolve=>{const c=spawn(process.execPath,[fileURLToPath(new URL('./journal-race-worker.mjs',import.meta.url))],{stdio:['pipe','pipe','ignore'],env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});let out='';c.stdout.on('data',b=>out+=b);c.on('close',(status)=>resolve({status,out:out.trim()}));c.stdin.end(JSON.stringify({root,id}));});}
 test('synthetic durable one-use journal and trusted-root gate',{timeout:30000},async t=>{

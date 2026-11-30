@@ -36,7 +36,7 @@ class IdentityTests(unittest.TestCase):
   self.assertFalse(q.is_detached(info(),IMAGE))
 
  def test_pid_file_must_match_owned_process_data_port_and_socket(self):
-  with tempfile.TemporaryDirectory(prefix='collect-inert-pid-',dir='/private/tmp') as d:
+  with tempfile.TemporaryDirectory(prefix='collect-inert-pid-') as d:
    file=pathlib.Path(d)/'pid';data=pathlib.Path(d)/'data';sock=pathlib.Path(d)/'socket'
    file.write_text('42\n'+str(data)+'\n1234\n55001\n'+str(sock)+'\n')
    self.assertTrue(q.pid_matches(file,42,data,55001,sock))

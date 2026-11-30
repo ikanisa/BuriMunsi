@@ -1,9 +1,11 @@
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readdirSync,rmSync} from 'node:fs';
 import {dispatchManagedBackup,GovernorError,readSyntheticGovernedAttempt,runSyntheticGovernedAttempt} from './synthetic-governor.mjs';
 const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',other='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',code=x=>e=>e instanceof GovernorError&&e.code===x;
-const fixture=async fn=>{const root=mkdtempSync('/private/tmp/collect-governor-fixture-');let retain=false;try{return await fn(root,()=>{retain=true;});}finally{if(retain)process.stderr.write(`[synthetic-governor] retained unconfirmed fixture ${root}\n`);else rmSync(root,{recursive:true,force:true});}};
+const fixture=async fn=>{const root=mkdtempSync(join(tmpdir(), 'collect-governor-fixture-'));let retain=false;try{return await fn(root,()=>{retain=true;});}finally{if(retain)process.stderr.write(`[synthetic-governor] retained unconfirmed fixture ${root}\n`);else rmSync(root,{recursive:true,force:true});}};
 const opts=(root,action,operationId=id,deadlineMs=3000)=>({mode:'synthetic',root,operationId,deadlineMs,action});
 test('outer synthetic supervisor retains uncertain attempts',{timeout:30000},async t=>{
  await t.test('production refuses before touching root or spawning',async()=>{let reads=0;const o={mode:'managed'};Object.defineProperty(o,'root',{get(){reads++;throw Error();}});await assert.rejects(runSyntheticGovernedAttempt(o),code('managed_execution_closed'));await assert.rejects(dispatchManagedBackup(o),code('managed_execution_closed'));assert.equal(reads,0);});

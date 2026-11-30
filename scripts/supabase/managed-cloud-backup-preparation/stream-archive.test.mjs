@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
@@ -10,7 +11,7 @@ import {authenticateSyntheticArchive,createSyntheticEncryptor,pipeSyntheticArchi
 import {BoundBackupError,syntheticBoundTestHelpers} from './synthetic-bound-backup.mjs';
 const code=x=>e=>e instanceof StreamArchiveError&&e.code===x;
 test('single synthetic AES-GCM stream remains bounded for large archives',{timeout:30000},async t=>{
- const root=mkdtempSync('/private/tmp/collect-stream-fixture-'),key=randomBytes(32),path=join(root,'archive.enc'),total=16*1024*1024+19,sourceHash=createHash('sha256');
+ const root=mkdtempSync(join(tmpdir(), 'collect-stream-fixture-')),key=randomBytes(32),path=join(root,'archive.enc'),total=16*1024*1024+19,sourceHash=createHash('sha256');
  try{
   await t.test('managed mode rejects before inspecting key',async()=>{let reads=0;const o={mode:'managed'};Object.defineProperty(o,'key',{get(){reads++;throw Error();}});assert.throws(()=>createSyntheticEncryptor(o),code('managed_execution_closed'));assert.equal(reads,0);});
   async function* source(){let n=0;while(n<total){const size=Math.min(512*1024,total-n),b=Buffer.alloc(size,(n/4096)%251);sourceHash.update(b);n+=size;yield b;}}

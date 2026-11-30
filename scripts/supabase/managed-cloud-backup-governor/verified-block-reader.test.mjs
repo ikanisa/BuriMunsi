@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
@@ -9,7 +10,7 @@ import {createSyntheticEncryptor,HEADER_LENGTH} from '../managed-cloud-backup-pr
 import {inspectSyntheticWithPinnedBlocks,VerifiedReadError} from './verified-block-reader.mjs';
 const code=x=>e=>e instanceof VerifiedReadError&&e.code===x;
 test('synthetic authenticated block map excludes changed bytes from parser',{timeout:30000},async t=>{
- const root=mkdtempSync('/private/tmp/collect-block-fixture-'),file=join(root,'archive'),key=randomBytes(32),bytes=3*1024*1024+15,hash=createHash('sha256');
+ const root=mkdtempSync(join(tmpdir(), 'collect-block-fixture-')),file=join(root,'archive'),key=randomBytes(32),bytes=3*1024*1024+15,hash=createHash('sha256');
  try{
   async function* source(){let n=0;while(n<bytes){const size=Math.min(512*1024,bytes-n),b=Buffer.alloc(size,(n/4096)%251);hash.update(b);n+=size;yield b;}}
   await pipeline(Readable.from(source()),createSyntheticEncryptor({mode:'synthetic',key}),createWriteStream(file,{flags:'wx',mode:0o600}));const expected=hash.digest('hex'),base={mode:'synthetic',key,signal:null,afterAuthenticated:null};

@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -6,7 +7,7 @@ import {join} from 'node:path';
 import {InputError,dispatchManagedBackup,readSyntheticPrivateKey,readSyntheticPrivatePassword} from './supervised-input.mjs';
 const code=x=>e=>e instanceof InputError&&e.code===x;
 test('private synthetic input is independently supervised',{timeout:15000},async t=>{
- const root=mkdtempSync('/private/tmp/collect-input-fixture-'),path=join(root,'secret'),secret=Buffer.from('synthetic:private\\secret');
+ const root=mkdtempSync(join(tmpdir(), 'collect-input-fixture-')),path=join(root,'secret'),secret=Buffer.from('synthetic:private\\secret');
  const options=(changes={})=>({mode:'synthetic',path,signal:null,testHang:false,...changes});
  try{
   writeFileSync(path,secret,{mode:0o600});
